@@ -4,6 +4,14 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+## [1.0.2] - 2026-11-23
+
+### Added
+- Separated login and logout functionality into login_page.py.
+- Added role-based authentication and dashboard routing.
+- Added a separate Champion Dashboard placeholder.
+- Restricted the champion interface from accessing the admin dashboard.
+
 ## [1.0.1] - 2026-11-23
 
 ### Added
