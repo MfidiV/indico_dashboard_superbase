@@ -24,9 +24,21 @@ FIELD_TITLES = {
     "Degree": "Degree",
     "Years of Study": "Years of Study",
 }
-COLUMNS = ["ID", "Name", "Status", "Registration Date"] + list(FIELD_TITLES)
+# v1.0.1 - Add persistent local assessment fields
+COLUMNS = (
+    ["ID", "Name", "Status", "Registration Date"]
+    + list(FIELD_TITLES)
+    + ["Review Status", "Score"]
+)
 REFRESH_STATES = ()
 
+# v1.0.1 - Preserve local assessment information during Indico sync
+def preserve_local_fields(new_row, old_row):
+    if old_row:
+        new_row["Review Status"] = old_row.get("Review Status", "")
+        new_row["Score"] = old_row.get("Score", "")
+
+    return new_row
 
 def _write_atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,37 +123,80 @@ def read_existing(path):
         return {row["ID"]: row for row in csv.DictReader(f)}
 
 
+
+# v1.0.1 - Preserve local assessment fields during participant synchronisation
 def fetch_rows(event_id, form_id, existing, full=False, pause=0.1):
     base = f"{BASE_URL}/api/checkin/event/{event_id}/forms/{form_id}/registrations"
     listing = _get_json(f"{base}/")
+
     if isinstance(listing, dict):
         listing = listing.get("registrations", listing.get("results", []))
 
     rows, new, refreshed, failed = [], 0, 0, 0
+
     for item in listing:
         rid = str(item["id"])
         old = existing.get(rid)
+
         if "registration_data" in item:
-            rows.append(extract_row(item))
+            new_row = extract_row(item)
+            rows.append(preserve_local_fields(new_row, old))
             new += old is None
             continue
+
         needs = full or old is None or old.get("Status") in REFRESH_STATES
+
         if not needs:
             rows.append(old)
             continue
+
         try:
-            rows.append(extract_row(_get_json(f"{base}/{rid}")))
+            new_row = extract_row(_get_json(f"{base}/{rid}"))
+            rows.append(preserve_local_fields(new_row, old))
+
             if old is None:
                 new += 1
             else:
                 refreshed += 1
+
         except requests.exceptions.RequestException:
             failed += 1
+
             if old:
                 rows.append(old)
-        time.sleep(pause)
-    return rows, {"new": new, "refreshed": refreshed, "failed": failed}
 
+        time.sleep(pause)
+
+    return rows, {
+        "new": new,
+        "refreshed": refreshed,
+        "failed": failed
+    }
+
+
+# v1.0.1 - Save assessment scores and review status to event CSV
+def save_assessment_fields(event_id, form_id, updates):
+    path = data_path(event_id, form_id)
+    rows = read_existing(path)
+
+    for update in updates.to_dict("records"):
+        rid = str(update["ID"])
+
+        if rid not in rows:
+            continue
+
+        rows[rid]["Score"] = update["Score"]
+        rows[rid]["Review Status"] = update["Review Status"]
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+
+    with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows.values())
+
+    os.replace(tmp, path)
 
 def sync_event(event, full=False):
     key = f"{event['event_id']}_{event['form_id']}"

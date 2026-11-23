@@ -7,7 +7,7 @@ import pandas as pd
 PASS_MARK = 23
 EMAIL_COLUMN = "Email address you registered with for CSS"
 POINTS_COLUMN = "Total points"
-SHOW_COLUMNS = ["ID", "Name", "Email Address", "Score", "Status"]
+SHOW_COLUMNS = ["ID", "Name", "Email Address","Degree", "Score", "Status","Review Status"]
 
 
 def read_excel(file_bytes):
@@ -69,20 +69,65 @@ def evaluate(results, email_col, points_col, participants, pass_mark=PASS_MARK):
     valid = res.dropna(subset=["Score"])
     best = valid.groupby("Email", as_index=False)["Score"].max()
     duplicates = len(valid) - len(best)
-    invalid = res[res["Score"].isna() & ~res["Email"].isin(best["Email"])]
+    invalid = res[
+        res["Score"].isna()
+        & ~res["Email"].isin(best["Email"])
+    ]
 
     p = participants.copy()
+
+    # v1.0.1 - Support older participant CSV files
+    for column in ["Degree", "Review Status", "Score"]:
+        if column not in p.columns:
+            p[column] = ""
+
+    # v1.0.1 - Use the newly uploaded score, not the stored score
+    p = p.drop(columns=["Score"])
     p["_email"] = p["Email Address"].map(norm_email)
-    matched = p.merge(best, left_on="_email", right_on="Email", how="inner")
+
+    matched = p.merge(
+        best,
+        left_on="_email",
+        right_on="Email",
+        how="inner"
+    )
+
     unmatched = best[~best["Email"].isin(p["_email"])]
 
-    pending = matched["Status"] == "pending"
+    pending = matched["Status"].str.lower() == "pending"
     passed = matched["Score"] >= pass_mark
+
+    # v1.0.1 - Identify undergraduate students
+    undergraduate = (
+        matched["Degree"]
+        .fillna("")
+        .str.contains("undergraduate", case=False, na=False)
+    )
+
+    approve = pending & passed & ~undergraduate
+    under_review = pending & passed & undergraduate
+    reject = pending & ~passed
+
+    processed = ~pending
+
+    # v1.0.1 - Prepare scores and review status for persistence
+    updates = matched[["ID", "Score", "Review Status"]].copy()
+
+    updates.loc[under_review, "Review Status"] = "Under Review"
+
+    # v1.0.1 - Include degree and review status in displayed results
+    display_columns = [
+        column for column in SHOW_COLUMNS
+        if column in matched.columns
+    ]
+
     return {
-        "approve": matched[pending & passed][SHOW_COLUMNS],
-        "reject": matched[pending & ~passed][SHOW_COLUMNS],
-        "processed": matched[~pending][SHOW_COLUMNS],
+        "approve": matched[approve][display_columns],
+        "reject": matched[reject][display_columns],
+        "under_review": matched[under_review][display_columns],
+        "processed": matched[processed][display_columns],
         "unmatched": unmatched[["Email", "Score"]],
         "invalid": invalid[["Email", "Raw"]],
         "duplicates": duplicates,
+        "updates": updates,
     }

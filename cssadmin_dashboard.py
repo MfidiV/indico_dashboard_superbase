@@ -2,10 +2,14 @@
 import pandas as pd
 import streamlit as st
 
-from participant_manager import auth
+# from authentication import auth
 from participant_manager import fetch_data as fd
 from participant_manager import indico_actions as ia
 from pathlib import Path
+
+# v1.0.2 - Import authentication and role-based routing
+from authentication.routing import get_current_user
+from authentication.login_page import render_logout
 import re
 
 st.set_page_config(
@@ -62,43 +66,28 @@ def get_app_version():
 APP_VERSION = get_app_version()
 
 
-# ---------------- login ----------------
-
-def login_view():
-    _, mid, _ = st.columns([1, 1, 1])
-
-    with mid:
-        st.title("Sign in")
-
-        with st.form("login"):
-            username = st.text_input("Username")
-            password = st.text_input(
-                "Password",
-                type="password"
-            )
-
-            if st.form_submit_button(
-                "Sign in",
-                use_container_width=True
-            ):
-                user = auth.verify(username, password)
-
-                if user:
-                    st.session_state.user = user
-                    st.rerun()
-
-                st.error("Invalid username or password")
-
-                st.caption(f"Indico Dashboard · v{APP_VERSION}")
 
 
-if "user" not in st.session_state:
-    login_view()
+# st.caption(f"Indico Dashboard · v{APP_VERSION}")
+
+# v1.0.2 - Authenticate and route users by role
+user = get_current_user()
+is_admin = user["role"] == "admin"
+
+if user["role"] == "champion":
+    from .champion_dashboard import (
+        render_champion_dashboard
+    )
+
+    with st.sidebar:
+        st.markdown(
+            f"**{user['username']}** · Champion"
+        )
+        render_logout()
+
+    render_champion_dashboard()
     st.stop()
 
-
-user = st.session_state.user
-is_admin = user["role"] == "admin"
 events = fd.load_events()
 
 
