@@ -1,0 +1,16 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.streamlit/secrets.toml
+
+# Runtime data and participant information
+/data/*.json
+/data/*.csv
+/data/*
+!/data/.gitkeep
+
+# Logs
+*.log
