@@ -1,5 +1,6 @@
 
 import pandas as pd
+from authentication.login_page import render_logout
 import streamlit as st
 
 # from authentication import auth
@@ -7,9 +8,8 @@ from participant_manager import fetch_data as fd
 from participant_manager import indico_actions as ia
 from pathlib import Path
 
-# v1.0.2 - Import authentication and role-based routing
-from authentication.routing import get_current_user
-from authentication.login_page import render_logout
+## v1.0.2 - Import central authentication and routing
+from authentication.routing import get_current_user, route_user
 import re
 
 st.set_page_config(
@@ -70,23 +70,11 @@ APP_VERSION = get_app_version()
 
 # st.caption(f"Indico Dashboard · v{APP_VERSION}")
 
-# v1.0.2 - Authenticate and route users by role
+# v1.0.2 - Delegate authentication and dashboard routing
 user = get_current_user()
+route_user(user)
+
 is_admin = user["role"] == "admin"
-
-if user["role"] == "champion":
-    from .champion_dashboard import (
-        render_champion_dashboard
-    )
-
-    with st.sidebar:
-        st.markdown(
-            f"**{user['username']}** · Champion"
-        )
-        render_logout()
-
-    render_champion_dashboard()
-    st.stop()
 
 events = fd.load_events()
 
@@ -99,9 +87,8 @@ with st.sidebar:
         f"**{user['username']}** · {user['role']}"
     )
 
-    if st.button("Log out"):
-        del st.session_state["user"]
-        st.rerun()
+   # v1.0.2 - Use shared logout handler
+    render_logout()
 
     # Page navigation
     st.divider()

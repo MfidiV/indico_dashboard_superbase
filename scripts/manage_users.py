@@ -4,7 +4,8 @@ import getpass
 import sys
 from pathlib import Path
 
-from participant_manager import auth
+# v1.0.2 - Import authentication from the dedicated package
+from authentication import auth
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))

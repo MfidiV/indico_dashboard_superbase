@@ -1,6 +1,10 @@
+
 import streamlit as st
 
-from authentication.login_page import render_login
+from authentication.login_page import (
+    render_login,
+    render_logout
+)
 
 
 # v1.0.2 - Authenticate users and validate their roles
@@ -17,3 +21,24 @@ def get_current_user():
         st.stop()
 
     return user
+
+
+# v1.0.2 - Route authenticated users to their dashboards
+def route_user(user):
+    role = user["role"]
+
+    if role == "champion":
+        from champion_dashboard import render_champion_dashboard
+
+        with st.sidebar:
+            st.markdown(f"**{user['username']}** · Champion")
+            render_logout()
+
+        render_champion_dashboard()
+        st.stop()
+
+    if role == "admin":
+        return
+
+    st.error("You do not have permission to access this dashboard.")
+    st.stop()
