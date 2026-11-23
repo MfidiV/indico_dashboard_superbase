@@ -6,6 +6,7 @@ import streamlit as st
 
 from . import assessment as asm
 from . import indico_actions as ia
+from . import fetch_data as fd
 
 
 def show_batch_result(label, result):
@@ -181,32 +182,15 @@ def render_assessment_page(selected, participants_df, user):
 
             # ---------------- summary metrics ----------------
 
-            m1, m2, m3, m4, m5 = st.columns(5)
+            # v1.0.1 - Include undergraduate review count
+            m1, m2, m3, m4, m5, m6 = st.columns(6)
 
-            m1.metric(
-                "To approve",
-                len(plan["approve"])
-            )
-
-            m2.metric(
-                "To reject",
-                len(plan["reject"])
-            )
-
-            m3.metric(
-                "Already processed",
-                len(plan["processed"])
-            )
-
-            m4.metric(
-                "Email not found",
-                len(plan["unmatched"])
-            )
-
-            m5.metric(
-                "Invalid score",
-                len(plan["invalid"])
-            )
+            m1.metric("To approve", len(plan["approve"]))
+            m2.metric("To reject", len(plan["reject"]))
+            m3.metric("Under review", len(plan["under_review"]))
+            m4.metric("Already processed", len(plan["processed"]))
+            m5.metric("Email not found", len(plan["unmatched"]))
+            m6.metric("Invalid score", len(plan["invalid"]))
 
             if plan["duplicates"]:
                 st.info(
@@ -216,9 +200,11 @@ def render_assessment_page(selected, participants_df, user):
 
             # ---------------- review results ----------------
 
+            # v1.0.1 - Add separate undergraduate review tab
             tabs = st.tabs([
                 "Approve",
                 "Reject",
+                "Under Review",
                 "Already processed",
                 "Email not found",
                 "Invalid score"
@@ -229,12 +215,12 @@ def render_assessment_page(selected, participants_df, user):
                 [
                     "approve",
                     "reject",
+                    "under_review",
                     "processed",
                     "unmatched",
                     "invalid"
                 ]
             ):
-
                 with tab:
                     st.dataframe(
                         plan[name_],
