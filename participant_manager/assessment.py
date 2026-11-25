@@ -7,7 +7,7 @@ import pandas as pd
 PASS_MARK = 23
 EMAIL_COLUMN = "Email address you registered with for CSS"
 POINTS_COLUMN = "Total points"
-SHOW_COLUMNS = ["ID", "Name", "Email Address","Degree", "Score", "Status","Review Status"]
+SHOW_COLUMNS = ["ID", "Name", "Email Address","Degree","Years of Study", "Score", "Status","Review Status"]
 
 
 def read_excel(file_bytes):
@@ -56,19 +56,43 @@ def parse_score(value):
     m = re.search(r"[-+]?\d+(?:[.,]\d+)?", str(value))
     return float(m.group().replace(",", ".")) if m else None
 
+# v1.0.3 - Map Indico year-of-study options
+def parse_study_year(value):
+    """Convert Indico year-of-study options into numeric values."""
 
+    if value is None or pd.isna(value):
+        return None
+
+    value = str(value).strip().lower()
+
+    year_mapping = {
+        "1st": 1,
+        "2nd": 2,
+        "3rd": 3,
+        "4th": 4,
+        "5th and above": 5,
+        "completed": 6,
+    }
+
+    return year_mapping.get(value)
+
+# v1.0.3 - Evaluate participants using degree and year of study
 def evaluate(results, email_col, points_col, participants, pass_mark=PASS_MARK):
     """Compare assessment results with all participants for an event."""
+
     res = pd.DataFrame({
         "Email": results[email_col].map(norm_email),
         "Score": results[points_col].map(parse_score),
         "Raw": results[points_col],
     })
+
     res = res[res["Email"] != ""]
 
     valid = res.dropna(subset=["Score"])
     best = valid.groupby("Email", as_index=False)["Score"].max()
+
     duplicates = len(valid) - len(best)
+
     invalid = res[
         res["Score"].isna()
         & ~res["Email"].isin(best["Email"])
@@ -76,13 +100,13 @@ def evaluate(results, email_col, points_col, participants, pass_mark=PASS_MARK):
 
     p = participants.copy()
 
-    # v1.0.1 - Support older participant CSV files
-    for column in ["Degree", "Review Status", "Score"]:
+    # v1.0.3 - Support older participant CSV files
+    for column in ["Degree", "Years of Study", "Review Status", "Score"]:
         if column not in p.columns:
             p[column] = ""
 
-    # v1.0.1 - Use the newly uploaded score, not the stored score
     p = p.drop(columns=["Score"])
+
     p["_email"] = p["Email Address"].map(norm_email)
 
     matched = p.merge(
@@ -97,25 +121,47 @@ def evaluate(results, email_col, points_col, participants, pass_mark=PASS_MARK):
     pending = matched["Status"].str.lower() == "pending"
     passed = matched["Score"] >= pass_mark
 
-    # v1.0.1 - Identify undergraduate students
+    # v1.0.3 - Identify undergraduate students
     undergraduate = (
         matched["Degree"]
         .fillna("")
         .str.contains("undergraduate", case=False, na=False)
     )
 
-    approve = pending & passed & ~undergraduate
-    under_review = pending & passed & undergraduate
-    reject = pending & ~passed
+    # v1.0.3 - Identify year of study
+    study_year = matched["Years of Study"].map(
+        parse_study_year
+    )
+
+    # v1.0.3 - Identify first and second year students
+    first_or_second_year = study_year.isin([1, 2])
+
+    # v1.0.3 - Identify missing or unrecognised undergraduate study years
+    invalid_study_year = undergraduate & study_year.isna()
+
+    # v1.0.3 - Apply assessment decisions
+    approve = pending & passed & (
+        ~undergraduate | (
+            ~first_or_second_year & ~invalid_study_year
+        )
+    )
+
+    reject = pending & (
+        ~passed | (undergraduate & first_or_second_year)
+    )
+
+    under_review = pending & passed & invalid_study_year
 
     processed = ~pending
 
-    # v1.0.1 - Prepare scores and review status for persistence
-    updates = matched[["ID", "Score", "Review Status"]].copy()
+    # v1.0.3 - Prepare scores and review status
+    updates = matched[
+        ["ID", "Score", "Review Status"]
+    ].copy()
 
     updates.loc[under_review, "Review Status"] = "Under Review"
 
-    # v1.0.1 - Include degree and review status in displayed results
+    # v1.0.3 - Prepare displayed results
     display_columns = [
         column for column in SHOW_COLUMNS
         if column in matched.columns
