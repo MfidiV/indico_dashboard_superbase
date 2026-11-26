@@ -7,15 +7,16 @@ from pathlib import Path
 
 from authentication.login_page import render_logout
 from authentication.routing import get_current_user, route_user
-from authentication import auth
 
 from participant_manager import fetch_data as fd
 from participant_manager import indico_actions as ia
 
 # v1.0.4 - Import modular Champion Dashboard functionality
 from champions import assignments as ca
-from champions.access import add_effective_institution
 from champions.dashboard import render_champion_dashboard
+
+# v1.0.5 - Import dedicated Champion management page
+from champions.management import render_champion_management
 
 
 st.set_page_config(
@@ -99,12 +100,13 @@ with st.sidebar:
     st.divider()
     st.subheader("Navigation")
 
-    # v1.0.4 - Provide navigation based on user role
+    # v1.0.5 - Provide role-based page navigation
     if is_admin:
         page_options = [
             "Participants",
             "Process assessment results",
-            "Champions Dashboard"
+            "Champions Dashboard",
+            "Manage Champions"
         ]
     else:
         page_options = [
@@ -144,6 +146,13 @@ with st.sidebar:
 
         event_keys = list(event_options)
 
+        # v1.0.5 - Keep the selected event valid when event options change
+        if (
+            st.session_state.get("selected_event")
+            not in event_keys
+        ):
+            st.session_state["selected_event"] = event_keys[0]
+
         selected_event_key = st.radio(
             "Select an event",
             event_keys,
@@ -160,94 +169,6 @@ with st.sidebar:
             if not is_admin
             else "No events yet."
         )
-
-    # v1.0.4 - Admin management of event-specific Champion assignments
-    if is_admin and selected:
-
-        with st.expander("Manage Champion assignments"):
-
-            users = auth.load_users()
-
-            champions = sorted(
-                username
-                for username, details in users.items()
-                if details.get("role") == "champion"
-            )
-
-            if not champions:
-                st.info(
-                    "No Champion accounts have been created."
-                )
-
-            else:
-
-                selected_champion = st.selectbox(
-                    "Champion",
-                    champions,
-                    key="assignment_champion"
-                )
-
-                assignment_df = get_event_df(selected)
-
-                if assignment_df is None:
-
-                    st.warning(
-                        "Participant data is not available for this event."
-                    )
-
-                else:
-
-                    assignment_df = add_effective_institution(
-                        assignment_df
-                    )
-
-                    institution_options = sorted(
-                        institution
-                        for institution in assignment_df[
-                            "effective_institution"
-                        ].unique()
-                        if institution
-                    )
-
-                    current_assignments = (
-                        ca.get_champion_institutions(
-                            selected,
-                            selected_champion
-                        )
-                    )
-
-                    selected_institutions = st.multiselect(
-                        "Assigned institutions",
-                        institution_options,
-                        default=[
-                            institution
-                            for institution in current_assignments
-                            if institution in institution_options
-                        ],
-                        key=(
-                            f"assignment_"
-                            f"{selected['event_id']}_"
-                            f"{selected['form_id']}_"
-                            f"{selected_champion}"
-                        )
-                    )
-
-                    if st.button(
-                        "Save assignments",
-                        use_container_width=True
-                    ):
-
-                        ca.set_champion_institutions(
-                            selected,
-                            selected_champion,
-                            selected_institutions
-                        )
-
-                        st.success(
-                            "Champion assignments saved."
-                        )
-
-                        st.rerun()
 
     # Add event
     if is_admin:
@@ -371,6 +292,28 @@ if not selected:
         if is_admin
         else "No events have been assigned to you yet. "
              "Please contact an administrator."
+    )
+
+    st.stop()
+
+
+# ---------------- Champion management page ----------------
+
+# v1.0.5 - Render Champion management in the main page area
+# This handler must remain outside the st.sidebar block.
+if page == "Manage Champions":
+
+    if not is_admin:
+        st.error(
+            "You do not have permission to access this page."
+        )
+        st.stop()
+
+    df = get_event_df(selected)
+
+    render_champion_management(
+        selected,
+        df
     )
 
     st.stop()
