@@ -1,3 +1,4 @@
+
 """Champion Dashboard interface."""
 
 import re
@@ -59,6 +60,17 @@ def render_champion_dashboard(
         prepared["effective_institution"]
         == selected_institution
     ].copy()
+
+    # v1.0.6 - Restrict Champions to completed registrations only
+    if user.get("role") == "champion":
+        if "Status" in view.columns:
+            view = view[
+                view["Status"]
+                .astype(str)
+                .str.strip()
+                .str.lower()
+                == "complete"
+            ].copy()
 
     # v1.0.4 - Display student metrics
     st.metric(

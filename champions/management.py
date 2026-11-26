@@ -38,7 +38,7 @@ def render_champion_management(event, participants_df):
         return
 
     # v1.0.5 - Show existing assignments for the selected event
-    st.subheader("Current assignments")
+    st.subheader("Current Champion assignments")
 
     assignment_rows = []
 
