@@ -4,6 +4,16 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+## [1.0.3] - 2026-11-25
+
+### Added
+- Added year-of-study assessment filtering.
+- Automatically reject undergraduate students in their 1st and 2nd years.
+- Automatically approve undergraduate students in their 3rd year and above.
+- Treat completed studies as year 6.
+- Send missing or unrecognised undergraduate study years for manual review.
+- Persist assessment scores and review status in participant CSV files.
+
 ## [1.0.2] - 2026-11-23
 
 ### Added
