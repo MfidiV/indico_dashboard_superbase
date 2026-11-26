@@ -4,6 +4,16 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+## [1.0.4] - 2026-11-25
+
+### Added
+- Added modular Champion Dashboard functionality.
+- Added event-specific Champion institution assignments.
+- Added Preferred designated location with University/Institute fallback.
+- Restricted Champion access to assigned events and institutions.
+- Added administrator interface for managing Champion assignments.
+- Added full student registration data display and CSV export.
+
 ## [1.0.3] - 2026-11-25
 
 ### Added

@@ -1,0 +1,100 @@
+"""Champion Dashboard interface."""
+
+import re
+import streamlit as st
+
+from champions.access import (
+    add_effective_institution,
+    filter_champion_data
+)
+
+
+# v1.0.4 - Render the Champion Dashboard
+def render_champion_dashboard(
+    selected,
+    participants_df,
+    user,
+    assigned_institutions=None
+):
+    st.title("Champions Dashboard")
+    # st.subheader(selected["name"])
+
+    # v1.0.4 - Apply role-specific institution filtering
+    if user["role"] == "admin":
+        prepared = add_effective_institution(
+            participants_df
+        )
+
+    else:
+        prepared = filter_champion_data(
+            participants_df,
+            assigned_institutions or []
+        )
+
+    # v1.0.4 - Get institutions available to the current user
+    institutions = sorted(
+        institution
+        for institution in prepared[
+            "effective_institution"
+        ].unique()
+        if institution
+    )
+
+    if not institutions:
+        st.info(
+            "No student records are available for "
+            "your assigned institutions."
+        )
+        return
+
+    # v1.0.4 - Select an institution within the user's access scope
+    selected_institution = st.selectbox(
+        "Institution",
+        institutions,
+        key="champion_institution"
+    )
+
+    # v1.0.4 - Filter records for the selected institution
+    view = prepared[
+        prepared["effective_institution"]
+        == selected_institution
+    ].copy()
+
+    # v1.0.4 - Display student metrics
+    st.metric(
+        "Students",
+        len(view)
+    )
+
+    st.subheader("Student registrations")
+
+    # v1.0.4 - Preserve all original student fields
+    display_data = view.drop(
+        columns=["effective_institution"],
+        errors="ignore"
+    )
+
+    st.dataframe(
+        display_data,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # v1.0.4 - Export the selected institution's student records
+    institution_slug = re.sub(
+        r"[^a-zA-Z0-9_-]+",
+        "_",
+        selected_institution
+    ).strip("_")
+
+    st.download_button(
+        "⬇ Download student data (CSV)",
+        display_data.to_csv(
+            index=False
+        ).encode("utf-8-sig"),
+        file_name=(
+            f"event_{selected['event_id']}_"
+            f"{institution_slug}_students.csv"
+        ),
+        mime="text/csv"
+    )
