@@ -4,6 +4,24 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+## [1.0.6] - 2026-11-26
+
+### Changed
+- Restricted Champion Dashboard to participants with complete registration status.
+- Applied completed-registration filtering to Champion dashboard metrics, charts, tables and exports.
+- Preserved full participant visibility for administrators.
+## [1.0.5] - 2026-11-26
+
+### Added
+- Dedicated Manage Champions page for administrators.
+- View existing Champion institution assignments per event.
+- Assign multiple institutions to individual Champions.
+- Update or remove event-specific Champion assignments.
+
+### Changed
+- Moved Champion assignment management out of the sidebar.
+- Added Manage Champions to administrator navigation.
+- Kept Champion Dashboard access and filtering separate from assignment management.
 ## [1.0.4] - 2026-11-25
 
 ### Added
