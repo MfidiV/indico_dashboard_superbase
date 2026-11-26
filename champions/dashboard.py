@@ -19,6 +19,18 @@ def render_champion_dashboard(
 ):
     st.title("Champions Dashboard")
     # st.subheader(selected["name"])
+    
+    # v1.0.7 - Display privacy notice on Champion Dashboard
+    st.info(
+        """
+        **Important: Privacy**
+
+        In compliance with the Protection of Personal Information Act (PoPIA)
+        No. 4 of 2013, please read the CHPC's
+        [Privacy Notice](https://wiki.chpc.ac.za/workshops:privacy).
+        """
+    )
+
 
     # v1.0.4 - Apply role-specific institution filtering
     if user["role"] == "admin":
