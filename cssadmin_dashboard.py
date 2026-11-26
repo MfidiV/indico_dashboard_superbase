@@ -1,16 +1,22 @@
 
 import pandas as pd
-from authentication.login_page import render_logout
 import streamlit as st
+import re
 
-# from authentication import auth
-from participant_manager import fetch_data as fd
-from participant_manager import indico_actions as ia
 from pathlib import Path
 
-## v1.0.2 - Import central authentication and routing
+from authentication.login_page import render_logout
 from authentication.routing import get_current_user, route_user
-import re
+from authentication import auth
+
+from participant_manager import fetch_data as fd
+from participant_manager import indico_actions as ia
+
+# v1.0.4 - Import modular Champion Dashboard functionality
+from champions import assignments as ca
+from champions.access import add_effective_institution
+from champions.dashboard import render_champion_dashboard
+
 
 st.set_page_config(
     page_title="Participant Dashboard",
@@ -45,6 +51,7 @@ def get_event_df(event):
         path.stat().st_mtime
     )
 
+
 def get_app_version():
     changelog = Path(__file__).parent / "CHANGELOG.md"
 
@@ -66,11 +73,9 @@ def get_app_version():
 APP_VERSION = get_app_version()
 
 
+# ---------------- authentication ----------------
 
-
-# st.caption(f"Indico Dashboard · v{APP_VERSION}")
-
-# v1.0.2 - Delegate authentication and dashboard routing
+# v1.0.4 - Use shared authentication and role routing
 user = get_current_user()
 route_user(user)
 
@@ -87,17 +92,24 @@ with st.sidebar:
         f"**{user['username']}** · {user['role']}"
     )
 
-   # v1.0.2 - Use shared logout handler
+    # v1.0.2 - Use shared logout handler
     render_logout()
 
     # Page navigation
     st.divider()
     st.subheader("Navigation")
 
-    page_options = ["Participants"]
-
+    # v1.0.4 - Provide navigation based on user role
     if is_admin:
-        page_options.append("Process assessment results")
+        page_options = [
+            "Participants",
+            "Process assessment results",
+            "Champions Dashboard"
+        ]
+    else:
+        page_options = [
+            "Champions Dashboard"
+        ]
 
     page = st.radio(
         "Select page",
@@ -110,24 +122,135 @@ with st.sidebar:
     st.divider()
     st.subheader("Events")
 
+    # v1.0.4 - Restrict Champions to events assigned to them
+    available_events = (
+        events
+        if is_admin
+        else ca.events_for_champion(
+            events,
+            user["username"]
+        )
+    )
+
     selected = None
 
-    if events:
-        idx = st.radio(
+    if available_events:
+
+        # v1.0.4 - Keep the event selection stable across reruns
+        event_options = {
+            f"{event['event_id']}_{event['form_id']}": event
+            for event in available_events
+        }
+
+        event_keys = list(event_options)
+
+        selected_event_key = st.radio(
             "Select an event",
-            range(len(events)),
-            format_func=lambda i: events[i]["name"],
+            event_keys,
+            format_func=lambda key: event_options[key]["name"],
+            key="selected_event",
             label_visibility="collapsed"
         )
 
-        selected = events[idx]
+        selected = event_options[selected_event_key]
 
     else:
-        st.caption("No events yet.")
+        st.caption(
+            "No events have been assigned to you."
+            if not is_admin
+            else "No events yet."
+        )
+
+    # v1.0.4 - Admin management of event-specific Champion assignments
+    if is_admin and selected:
+
+        with st.expander("Manage Champion assignments"):
+
+            users = auth.load_users()
+
+            champions = sorted(
+                username
+                for username, details in users.items()
+                if details.get("role") == "champion"
+            )
+
+            if not champions:
+                st.info(
+                    "No Champion accounts have been created."
+                )
+
+            else:
+
+                selected_champion = st.selectbox(
+                    "Champion",
+                    champions,
+                    key="assignment_champion"
+                )
+
+                assignment_df = get_event_df(selected)
+
+                if assignment_df is None:
+
+                    st.warning(
+                        "Participant data is not available for this event."
+                    )
+
+                else:
+
+                    assignment_df = add_effective_institution(
+                        assignment_df
+                    )
+
+                    institution_options = sorted(
+                        institution
+                        for institution in assignment_df[
+                            "effective_institution"
+                        ].unique()
+                        if institution
+                    )
+
+                    current_assignments = (
+                        ca.get_champion_institutions(
+                            selected,
+                            selected_champion
+                        )
+                    )
+
+                    selected_institutions = st.multiselect(
+                        "Assigned institutions",
+                        institution_options,
+                        default=[
+                            institution
+                            for institution in current_assignments
+                            if institution in institution_options
+                        ],
+                        key=(
+                            f"assignment_"
+                            f"{selected['event_id']}_"
+                            f"{selected['form_id']}_"
+                            f"{selected_champion}"
+                        )
+                    )
+
+                    if st.button(
+                        "Save assignments",
+                        use_container_width=True
+                    ):
+
+                        ca.set_champion_institutions(
+                            selected,
+                            selected_champion,
+                            selected_institutions
+                        )
+
+                        st.success(
+                            "Champion assignments saved."
+                        )
+
+                        st.rerun()
 
     # Add event
     if is_admin:
-        # st.divider()
 
         with st.expander(
             "➕ Add event",
@@ -165,6 +288,7 @@ with st.sidebar:
             if submitted:
 
                 if not event_id or not form_id:
+
                     st.error(
                         "Event code and form ID are required."
                     )
@@ -174,11 +298,13 @@ with st.sidebar:
                     and e["form_id"] == form_id
                     for e in events
                 ):
+
                     st.warning(
                         "That event / form is already added."
                     )
 
                 else:
+
                     ev = {
                         "name": name.strip()
                         or f"Event {int(event_id)}",
@@ -192,14 +318,18 @@ with st.sidebar:
                     with st.spinner(
                         "Fetching participants from Indico..."
                     ):
+
                         result = fd.sync_event(ev)
 
                     if result.get("error"):
+
                         st.error(
                             "Event saved, but the first fetch "
                             f"failed: {result['error']}"
                         )
+
                     else:
+
                         st.success(
                             f"Fetched {result['count']} participants."
                         )
@@ -210,25 +340,75 @@ with st.sidebar:
         if selected and st.button(
             "🗑 Remove selected event"
         ):
+
             events = [
-                e for e in events
-                if e is not selected and e != selected
+                event
+                for event in events
+                if event != selected
             ]
 
             fd.save_events(events)
             st.rerun()
 
-        st.caption(f"Indico Dashboard · v{APP_VERSION}")
+        st.caption(
+            f"Indico Dashboard · v{APP_VERSION}"
+        )
+
 
 # ---------------- event selection check ----------------
 
+# v1.0.4 - Display a role-appropriate message when no event is available
 if not selected:
-    st.title("Participant Dashboard")
+
+    st.title(
+        "Participant Dashboard"
+        if is_admin
+        else "Champions Dashboard"
+    )
 
     st.info(
         "Add an event from the left panel to get started."
         if is_admin
-        else "No events have been set up yet."
+        else "No events have been assigned to you yet. "
+             "Please contact an administrator."
+    )
+
+    st.stop()
+
+
+# ---------------- Champions Dashboard ----------------
+
+# v1.0.4 - Render Champion Dashboard using the selected event
+if page == "Champions Dashboard":
+
+    df = get_event_df(selected)
+
+    if df is None:
+
+        st.info(
+            "No participant data is available for this event."
+        )
+
+        st.stop()
+
+    if is_admin:
+
+        assigned_institutions = None
+
+    else:
+
+        assigned_institutions = (
+            ca.get_champion_institutions(
+                selected,
+                user["username"]
+            )
+        )
+
+    render_champion_dashboard(
+        selected,
+        df,
+        user,
+        assigned_institutions
     )
 
     st.stop()
@@ -248,10 +428,12 @@ if page == "Process assessment results":
     df = get_event_df(selected)
 
     if df is None:
+
         st.info(
             "No participant data is available yet. "
             "Refresh the event data and try again."
         )
+
         st.stop()
 
     render_assessment_page(
@@ -283,6 +465,7 @@ with top[0]:
     )
 
     if status.get("time"):
+
         caption += (
             f" · last sync "
             f"{status['time'].replace('T', ' ')} UTC"
@@ -294,12 +477,14 @@ with top[0]:
     st.caption(caption)
 
     if status.get("error"):
+
         st.warning(
             "Last sync failed (showing previous data): "
             f"{status['error']}"
         )
 
     if status.get("failed"):
+
         st.warning(
             f"{status['failed']} registrations could not "
             "be fetched in the last sync."
@@ -319,6 +504,7 @@ if is_admin:
             with st.spinner(
                 "Fetching new registrants..."
             ):
+
                 fd.sync_event(selected)
 
             st.cache_data.clear()
@@ -335,6 +521,7 @@ if is_admin:
             with st.spinner(
                 "Re-fetching everyone (this can take a while)..."
             ):
+
                 fd.sync_event(
                     selected,
                     full=True
@@ -347,9 +534,11 @@ if is_admin:
 df = get_event_df(selected)
 
 if df is None:
+
     st.info(
         "No data yet. It will appear after the next sync."
     )
+
     st.stop()
 
 
@@ -367,9 +556,9 @@ YEAR_ORDER = [
 
 def split_years(value: str):
     return [
-        y.strip()
-        for y in value.split(";")
-        if y.strip()
+        year.strip()
+        for year in value.split(";")
+        if year.strip()
     ]
 
 
@@ -399,13 +588,13 @@ sel_deg = f2.multiselect(
 
 years = sorted(
     {
-        y
-        for v in df["Years of Study"]
-        for y in split_years(v)
+        year
+        for value in df["Years of Study"]
+        for year in split_years(value)
     },
-    key=lambda y: (
-        YEAR_ORDER.index(y)
-        if y in YEAR_ORDER
+    key=lambda year: (
+        YEAR_ORDER.index(year)
+        if year in YEAR_ORDER
         else len(YEAR_ORDER)
     )
 )
@@ -420,23 +609,26 @@ sel_years = f3.multiselect(
 view = df
 
 if sel_loc:
+
     view = view[
         view["Preferred designated location"].isin(sel_loc)
     ]
 
 if sel_deg:
+
     view = view[
         view["Degree"].isin(sel_deg)
     ]
 
 if sel_years:
+
     # Multi-choice field: match if ANY selected year
     # is in the participant's list.
     view = view[
         view["Years of Study"].apply(
-            lambda v: any(
-                y in sel_years
-                for y in split_years(v)
+            lambda value: any(
+                year in sel_years
+                for year in split_years(value)
             )
         )
     ]
@@ -474,12 +666,14 @@ if is_admin:
         )(msg)
 
         if result["stopped"]:
+
             st.error(
                 "Stopped early after repeated failures. "
                 "The remaining participants were not touched."
             )
 
         if failed:
+
             st.dataframe(
                 pd.DataFrame(failed),
                 hide_index=True,
@@ -487,6 +681,7 @@ if is_admin:
             )
 
         if st.button("Dismiss"):
+
             del st.session_state["bulk_result"]
             st.rerun()
 
@@ -513,6 +708,7 @@ if is_admin:
         disabled=targets.empty,
         use_container_width=True
     ):
+
         st.session_state.bulk = {
             "action": "approve",
             "ids": targets["ID"].tolist()
@@ -523,6 +719,7 @@ if is_admin:
         disabled=targets.empty,
         use_container_width=True
     ):
+
         st.session_state.bulk = {
             "action": "reject",
             "ids": targets["ID"].tolist()
@@ -601,6 +798,7 @@ if is_admin:
                 st.rerun()
 
             if c2.button("Cancel"):
+
                 del st.session_state["bulk"]
                 st.rerun()
 
@@ -639,6 +837,7 @@ m[3].metric(
 c1, c2 = st.columns(2)
 
 with c1:
+
     st.markdown(
         "**By preferred designated location**"
     )
@@ -650,6 +849,7 @@ with c1:
     )
 
 with c2:
+
     st.markdown("**By degree**")
 
     st.bar_chart(
