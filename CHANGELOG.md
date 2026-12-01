@@ -4,6 +4,32 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+
+
+## [2.0.0] - 2026-12-01
+
+### Added
+- Replaced PBKDF2 password hashing with scrypt.
+- Mandatory TOTP MFA for Admin and Champion accounts.
+- Authenticator QR-code enrollment and verification.
+- Fernet encryption for stored TOTP secrets.
+- TOTP replay protection and clock-drift tolerance.
+- Account lockout after five failed attempts for five minutes.
+- Forced password changes for temporary accounts.
+- Thirty-minute idle session timeout.
+- Password changes requiring the current password and TOTP.
+- CLI bulk account creation and password reset.
+- Optional MFA clearing during password reset.
+
+### Security
+- Atomic user database writes.
+- Restrictive permissions on user database and MFA encryption key.
+- MFA verification enforced before dashboard access.
+
+### Compatibility
+- Version 2 uses a new scrypt-based user record format.
+- Existing Version 1 PBKDF2 user records are not migrated.
+
 ## [1.0.6] - 2026-11-26
 
 ### Changed

@@ -2,3 +2,8 @@ streamlit
 pandas
 requests
 python-dotenv
+
+# version2
+pyotp
+qrcode[pil]
+cryptography
