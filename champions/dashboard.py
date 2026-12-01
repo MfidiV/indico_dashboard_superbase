@@ -92,9 +92,16 @@ def render_champion_dashboard(
 
     st.subheader("Student registrations")
 
-    # v1.0.4 - Preserve all original student fields
+    # v1.0.6 - Hide internal assessment fields from Champions
+    hidden_columns = [
+        "effective_institution",
+        "Years of Study",
+        "Review Status",
+        "Score"
+    ]
+
     display_data = view.drop(
-        columns=["effective_institution"],
+        columns=hidden_columns,
         errors="ignore"
     )
 

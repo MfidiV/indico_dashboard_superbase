@@ -16,6 +16,7 @@ BASE_URL = os.environ.get("INDICO_BASE_URL", "https://indico.global")
 EVENTS_FILE = DATA_DIR / "events.json"
 STATUS_FILE = DATA_DIR / "sync_status.json"
 
+# v1.0.6 - Include contact and dietary information for Champions
 FIELD_TITLES = {
     "Title": "Title",
     "Email Address": "Email Address",
@@ -23,6 +24,8 @@ FIELD_TITLES = {
     "Preferred designated location": "Preferred designated location",
     "Degree": "Degree",
     "Years of Study": "Years of Study",
+    "Phone Number": "Phone Number",
+    "Food Requirements": "Food Requirements",
 }
 # v1.0.1 - Add persistent local assessment fields
 COLUMNS = (
