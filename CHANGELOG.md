@@ -4,6 +4,17 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+
+## [2.2.0] - 2026-12-02
+
+### Added
+- Added structured audit logging with rotating flat-file storage outside the project directory.
+- Added logging support for successful and failed authentication events.
+- Added administrative Champion password reset audit logging.
+- Added administrative Champion MFA reset audit logging.
+- Added individual user account creation audit logging.
+
+
 ## [2.1.0] - 2026-12-02
 
 ### Added

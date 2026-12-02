@@ -4,6 +4,24 @@
 import streamlit as st
 
 from authentication import auth
+from utils.audit_log import log_event
+
+
+# v2.2.0 - Identify the administrator performing account actions.
+def _get_admin_username():
+    user = st.session_state.get("user")
+
+    if isinstance(user, dict):
+        return user.get("username") or user.get("email") or "unknown"
+
+    if isinstance(user, str):
+        return user
+
+    return (
+        st.session_state.get("username")
+        or st.session_state.get("current_user")
+        or "unknown"
+    )
 
 
 # v2.1.0 - Render Champion account administration
@@ -27,7 +45,6 @@ def render_accounts_page():
         return
 
     st.subheader("Account administration")
-    
 
     rows = []
 
@@ -62,14 +79,6 @@ def render_accounts_page():
         champions,
         key="accounts_selected_champion"
     )
-
-    details = users[selected]
-
-    # st.write(f"**Username:** {selected}")
-    # st.write(
-    #     f"**MFA status:** "
-    #     f"{'Enabled' if details.get('totp_enrolled') else 'Pending'}"
-    # )
 
     # v2.1.0 - Separate password and MFA administration into tabs
     password_tab, mfa_tab = st.tabs([
@@ -107,29 +116,72 @@ def render_accounts_page():
             else:
                 users = auth.load_users()
                 account = users.get(selected)
+                admin_username = _get_admin_username()
 
                 if account is None:
+                    log_event(
+                        "CHAMPION_PASSWORD_RESET",
+                        username=admin_username,
+                        role="admin",
+                        result="failure",
+                        details={
+                            "target_username": selected,
+                            "reason": "account_not_found"
+                        }
+                    )
+
                     st.error("Champion account not found.")
 
                 else:
-                    temporary_password = auth.generate_temp_password()
+                    try:
+                        temporary_password = auth.generate_temp_password()
 
-                    auth.apply_temp_password(
-                        account,
-                        temporary_password
-                    )
+                        auth.apply_temp_password(
+                            account,
+                            temporary_password
+                        )
 
-                    auth.save_users(users)
+                        auth.save_users(users)
 
-                    st.session_state["champion_temp_password"] = {
-                        "username": selected,
-                        "password": temporary_password
-                    }
+                        # v2.2.0 - Log the reset without recording the password.
+                        log_event(
+                            "CHAMPION_PASSWORD_RESET",
+                            username=admin_username,
+                            role="admin",
+                            result="success",
+                            details={
+                                "target_username": selected,
+                                "method": "temporary_password"
+                            }
+                        )
 
-                    st.success(
-                        "Temporary password generated. "
-                        "Copy it and provide it securely to the Champion."
-                    )
+                        st.session_state["champion_temp_password"] = {
+                            "username": selected,
+                            "password": temporary_password
+                        }
+
+                        st.success(
+                            "Temporary password generated. "
+                            "Copy it and provide it securely to the Champion."
+                        )
+
+                    except Exception:
+                        # v2.2.0 - Record failed administrative password resets.
+                        log_event(
+                            "CHAMPION_PASSWORD_RESET",
+                            username=admin_username,
+                            role="admin",
+                            result="failure",
+                            details={
+                                "target_username": selected,
+                                "reason": "password_reset_error"
+                            }
+                        )
+
+                        st.error(
+                            "The password reset failed. "
+                            "Please check the application logs."
+                        )
 
         temporary = st.session_state.get(
             "champion_temp_password"
@@ -182,18 +234,60 @@ def render_accounts_page():
             else:
                 users = auth.load_users()
                 account = users.get(selected)
+                admin_username = _get_admin_username()
 
                 if account is None:
+                    log_event(
+                        "CHAMPION_MFA_RESET",
+                        username=admin_username,
+                        role="admin",
+                        result="failure",
+                        details={
+                            "target_username": selected,
+                            "reason": "account_not_found"
+                        }
+                    )
+
                     st.error("Champion account not found.")
 
                 else:
-                    account["totp_enrolled"] = False
-                    account.pop("totp_secret", None)
-                    account.pop("last_totp_step", None)
+                    try:
+                        account["totp_enrolled"] = False
+                        account.pop("totp_secret", None)
+                        account.pop("last_totp_step", None)
 
-                    auth.save_users(users)
+                        auth.save_users(users)
 
-                    st.success(
-                        f"MFA has been reset for {selected}. "
-                        "They will enrol again at their next login."
-                    )
+                        # v2.2.0 - Log the MFA reset without recording MFA secrets.
+                        log_event(
+                            "CHAMPION_MFA_RESET",
+                            username=admin_username,
+                            role="admin",
+                            result="success",
+                            details={
+                                "target_username": selected
+                            }
+                        )
+
+                        st.success(
+                            f"MFA has been reset for {selected}. "
+                            "They will enrol again at their next login."
+                        )
+
+                    except Exception:
+                        # v2.2.0 - Record failed administrative MFA resets.
+                        log_event(
+                            "CHAMPION_MFA_RESET",
+                            username=admin_username,
+                            role="admin",
+                            result="failure",
+                            details={
+                                "target_username": selected,
+                                "reason": "mfa_reset_error"
+                            }
+                        )
+
+                        st.error(
+                            "The MFA reset failed. "
+                            "Please check the application logs."
+                        )
