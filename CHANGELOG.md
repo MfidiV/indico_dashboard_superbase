@@ -4,6 +4,17 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+## [2.1.0] - 2026-12-02
+
+### Added
+- Added Manage Champions navigation submenu.
+- Added Champion Assignments submenu for existing institution assignment functionality.
+- Added Champion Accounts administration page.
+- Added Champion temporary password reset functionality.
+- Added Champion MFA reset functionality.
+
+### Changed
+- Renamed Manage Champions page to Champion Assignments.
 
 
 ## [2.0.0] - 2026-12-01

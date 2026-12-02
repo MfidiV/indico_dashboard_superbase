@@ -12,7 +12,7 @@ from champions.access import add_effective_institution
 # v1.0.5 - Render the dedicated Champion management page
 def render_champion_management(event, participants_df):
 
-    st.title("Manage Champions")
+    st.title("Chammpions Assignment")
 
     st.caption(
         f"{event['name']} · "

@@ -18,6 +18,9 @@ from champions.dashboard import render_champion_dashboard
 # v1.0.5 - Import dedicated Champion management page
 from champions.management import render_champion_management
 
+# v2.1.0 - Import Champion account administration
+from champions.accounts import render_accounts_page
+
 
 # Centred layout for the login screens (matches the test dashboard),
 # wide layout once the user is signed in.
@@ -100,31 +103,121 @@ with st.sidebar:
     # v1.0.2 - Use shared logout handler
     render_logout()
 
-    # Page navigation
+    # v2.1.0 - Main navigation and Manage Champions submenu
     st.divider()
     st.subheader("Navigation")
 
-    # v1.0.5 - Provide role-based page navigation
-    if is_admin:
-        page_options = [
+    main_pages = (
+        [
             "Participants",
             "Process assessment results",
-            "Champions Dashboard",
-            "Manage Champions"
-        ]
-    else:
-        page_options = [
             "Champions Dashboard"
         ]
+        if is_admin
+        else [
+            "Champions Dashboard"
+        ]
+    )
 
-    page = st.radio(
+    # v2.1.0 - Keep the selected page valid for the current role
+    valid_pages = list(main_pages)
+
+    if is_admin:
+        valid_pages.extend([
+            "Champion Assignments",
+            "Accounts"
+        ])
+
+    if st.session_state.get("app_page") not in valid_pages:
+        st.session_state["app_page"] = main_pages[0]
+
+    page = st.session_state.get(
+        "app_page",
+        main_pages[0]
+    )
+
+    # v2.1.0 - Keep main navigation radio selection in sync
+    main_page_selection = (
+        page
+        if page in main_pages
+        else main_pages[0]
+    )
+
+    if (
+        st.session_state.get("main_page_choice")
+        != main_page_selection
+    ):
+        st.session_state["main_page_choice"] = main_page_selection
+
+    # v2.1.0 - Keep Manage Champions radio selection in sync
+    if is_admin:
+
+        manage_page_selection = (
+            page
+            if page in [
+                "Champion Assignments",
+                "Accounts"
+            ]
+            else "Champion Assignments"
+        )
+
+        if (
+            st.session_state.get("manage_champions_choice")
+            != manage_page_selection
+        ):
+            st.session_state["manage_champions_choice"] = (
+                manage_page_selection
+            )
+
+    def select_main_page():
+        st.session_state["app_page"] = (
+            st.session_state["main_page_choice"]
+        )
+
+    def select_manage_page():
+        st.session_state["app_page"] = (
+            st.session_state["manage_champions_choice"]
+        )
+
+    # v2.1.0 - Main navigation radio buttons
+    st.radio(
         "Select page",
-        page_options,
-        key="app_page",
+        main_pages,
+        key="main_page_choice",
+        on_change=select_main_page,
         label_visibility="collapsed"
     )
 
-    # Event selection
+    # v2.1.0 - Manage Champions submenu (Admin only)
+    if is_admin:
+
+        with st.expander(
+            "Manage Champions",
+            expanded=page in [
+                "Champion Assignments",
+                "Accounts"
+            ]
+        ):
+
+            st.radio(
+                "Manage Champions",
+                [
+                    "Champion Assignments",
+                    "Accounts"
+                ],
+                key="manage_champions_choice",
+                on_change=select_manage_page,
+                label_visibility="collapsed"
+            )
+
+    # v2.1.0 - Get the currently selected page
+    page = st.session_state.get(
+        "app_page",
+        main_pages[0]
+    )
+
+    # ---------------- event selection ----------------
+
     st.divider()
     st.subheader("Events")
 
@@ -174,7 +267,8 @@ with st.sidebar:
             else "No events yet."
         )
 
-    # Add event
+    # ---------------- add event ----------------
+
     if is_admin:
 
         with st.expander(
@@ -280,6 +374,21 @@ with st.sidebar:
         )
 
 
+# ---------------- Champion Accounts page ----------------
+
+# v2.1.0 - Accounts management does not require an event selection
+if page == "Accounts":
+
+    if not is_admin:
+        st.error(
+            "You do not have permission to access this page."
+        )
+        st.stop()
+
+    render_accounts_page()
+    st.stop()
+
+
 # ---------------- event selection check ----------------
 
 # v1.0.4 - Display a role-appropriate message when no event is available
@@ -301,11 +410,10 @@ if not selected:
     st.stop()
 
 
-# ---------------- Champion management page ----------------
+# ---------------- Champion Assignments page ----------------
 
-# v1.0.5 - Render Champion management in the main page area
-# This handler must remain outside the st.sidebar block.
-if page == "Manage Champions":
+# v2.1.0 - Render Champion Assignments
+if page == "Champion Assignments":
 
     if not is_admin:
         st.error(
@@ -650,16 +758,17 @@ if is_admin:
 
     b1, b2, _ = st.columns([1, 1, 4])
 
-    if b1.button(
-        "✅ Approve",
-        disabled=targets.empty,
-        use_container_width=True
-    ):
+    # Hide the approve button for now, since we don't have a use case for it yet here.
+    # # if b1.button(
+    # #     "✅ Approve",
+    # #     disabled=targets.empty,
+    # #     use_container_width=True
+    # # ):
 
-        st.session_state.bulk = {
-            "action": "approve",
-            "ids": targets["ID"].tolist()
-        }
+    #     st.session_state.bulk = {
+    #         "action": "approve",
+    #         "ids": targets["ID"].tolist()
+    #     }
 
     if b2.button(
         "❌ Reject",
