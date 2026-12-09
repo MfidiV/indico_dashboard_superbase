@@ -1,22 +1,23 @@
-"""Fetch Indico registrations and maintain local event CSV files."""
 
-import csv
-import json
+"""Fetch Indico registrations and persist them in PostgreSQL."""
+
 import os
-import tempfile
 import time
 from datetime import datetime, timezone
 
 import requests
 from dotenv import load_dotenv
 
-from participant_manager.paths import DATA_DIR, PROJECT_DIR
+from participant_manager.paths import PROJECT_DIR
+from database import repository as db
+
 
 load_dotenv(PROJECT_DIR / ".env")
 
-BASE_URL = os.environ.get("INDICO_BASE_URL", "https://indico.global")
-EVENTS_FILE = DATA_DIR / "events.json"
-STATUS_FILE = DATA_DIR / "sync_status.json"
+BASE_URL = os.environ.get(
+    "INDICO_BASE_URL",
+    "https://indico.global",
+).rstrip("/")
 
 FIELD_TITLES = {
     "Title": "Title",
@@ -38,54 +39,70 @@ COLUMNS = (
 REFRESH_STATES = ()
 
 
-def preserve_local_fields(new_row, old_row):
-    if old_row:
-        new_row["Review Status"] = old_row.get("Review Status", "")
-        new_row["Score"] = old_row.get("Score", "")
-    return new_row
-
-
-def _write_atomic(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    os.replace(tmp, path)
-
-
-def _read_json(path, default):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return default
-
+# ---------------------------------------------------------------------
+# Events and sync status
+# ---------------------------------------------------------------------
 
 def load_events():
-    return _read_json(EVENTS_FILE, [])
+    """Load configured events from PostgreSQL."""
+    return db.load_events()
 
 
 def save_events(events):
-    _write_atomic(
-        EVENTS_FILE,
-        json.dumps(events, indent=2, ensure_ascii=False)
-    )
+    """Save the supplied event list to PostgreSQL.
+
+    Events omitted from the supplied list are deactivated rather than
+    deleted, preserving their participant and assessment records.
+    """
+
+    current_events = db.load_events()
+
+    supplied_keys = {
+        (
+            int(event["event_id"]),
+            int(event["form_id"]),
+        )
+        for event in events
+    }
+
+    for event in events:
+        db.save_event(event)
+
+    for event in current_events:
+        key = (
+            int(event["event_id"]),
+            int(event["form_id"]),
+        )
+
+        if key not in supplied_keys:
+            db.deactivate_event(event)
 
 
-def load_status():
-    return _read_json(STATUS_FILE, {})
+def load_status(event=None):
+    """Load sync status for an event.
+
+    Without an event, returns every event keyed by "<event_id>_<form_id>".
+    """
+
+    if event is None:
+        return db.load_all_sync_status()
+
+    return db.load_sync_status(event) or {}
 
 
-def data_path(event_id, form_id):
-    return DATA_DIR / f"event_{event_id}_form_{form_id}.csv"
+def load_participant_rows(event):
+    """Return an event's participant rows (list of dicts) from PostgreSQL."""
+    return db.load_participants(event)
 
 
-def _get_json(url, session=None):
-    """Fetch JSON using the supplied session when available."""
-    token = os.environ["INDICO_API_TOKEN"]
+# ---------------------------------------------------------------------
+# Indico API
+# ---------------------------------------------------------------------
 
-    client = session if session is not None else requests
+def _get_json(session, url, token):
+    """Perform an authenticated Indico API GET request."""
 
-    response = client.get(
+    response = session.get(
         url,
         headers={
             "Authorization": f"Bearer {token}",
@@ -98,73 +115,222 @@ def _get_json(url, session=None):
     return response.json()
 
 
-def field_value(field):
-    data = field.get("data")
+def _registration_id(registration):
+    """Extract the registration identifier from an API response."""
+
+    registration_id = (
+        registration.get("id")
+        or registration.get("registration_id")
+        or registration.get("registrationId")
+    )
+
+    if registration_id is None:
+        raise ValueError("Indico registration has no ID.")
+
+    return str(registration_id)
+
+
+# ---------------------------------------------------------------------
+# Registration field extraction
+# ---------------------------------------------------------------------
+
+def field_value(data, choices=None):
+    """Convert Indico field data into a readable string."""
+
+    if data is None:
+        return ""
 
     if isinstance(data, dict):
-        choices = {
-            c["id"]: c["caption"].strip()
-            for c in field.get("choices", [])
-        }
+        if choices is None:
+            choices = {}
 
+        values = []
+
+        for choice_id, selected in data.items():
+            if not selected:
+                continue
+
+            caption = choices.get(str(choice_id), choice_id)
+
+            if isinstance(caption, dict):
+                caption = caption.get("caption", choice_id)
+
+            values.append(str(caption).strip())
+
+        return "; ".join(value for value in values if value)
+
+    if isinstance(data, list):
         return "; ".join(
-            choices.get(cid, cid)
-            for cid in data
+            str(value).strip()
+            for value in data
+            if value is not None and str(value).strip()
         )
 
-    return "" if data is None else str(data)
+    return str(data)
 
 
-def extract_row(reg):
+def _registration_fields(registration):
+    """Flatten registration form fields into a title/value mapping."""
+
+    registration_data = registration.get("registration_data", [])
+
+    if isinstance(registration_data, dict):
+        registration_data = registration_data.get("fields", [])
+
     fields = {}
 
-    for section in reg["registration_data"]:
-        for field in section["fields"]:
-            fields.setdefault(field["title"].strip(), field)
-
-    reg_date = reg.get("registration_date")
-
-    if reg_date:
-        reg_date = datetime.fromisoformat(
-            reg_date
-        ).strftime("%Y-%m-%d %H:%M")
-
-    row = {
-        "ID": reg["id"],
-        "Name": reg["full_name"],
-        "Status": reg.get("state", ""),
-        "Registration Date": reg_date or "",
-    }
-
-    for column, title in FIELD_TITLES.items():
-        row[column] = (
-            field_value(fields[title])
-            if title in fields
-            else ""
+    for section in registration_data or []:
+        section_fields = (
+            section.get("fields", [])
+            if isinstance(section, dict)
+            else []
         )
 
-    if (
-        row["University/Institute"].lower() == "other"
-        and "If other Specify" in fields
-    ):
-        specified = field_value(fields["If other Specify"])
+        for field in section_fields:
+            if not isinstance(field, dict):
+                continue
 
-        if specified:
-            row["University/Institute"] = f"Other ({specified})"
+            title = str(field.get("title", "")).strip()
+
+            if not title or title in fields:
+                continue
+
+            choices = {}
+
+            for choice in field.get("choices", []) or []:
+                if not isinstance(choice, dict):
+                    continue
+
+                choice_id = choice.get("id")
+                caption = choice.get("caption")
+
+                if choice_id is not None and caption is not None:
+                    choices[str(choice_id)] = caption
+
+            fields[title] = field_value(
+                field.get("data"),
+                choices,
+            )
+
+    return fields
+
+
+def extract_row(registration):
+    """Convert an Indico registration into the dashboard row format."""
+
+    registration_id = _registration_id(registration)
+
+    fields = _registration_fields(registration)
+
+    name = (
+        registration.get("friendly_id")
+        or registration.get("name")
+        or registration.get("full_name")
+        or ""
+    )
+
+    registration_status = (
+        registration.get("state")
+        or registration.get("status")
+        or ""
+    )
+
+    registration_date = (
+        registration.get("registration_date")
+        or registration.get("registrationDate")
+        or ""
+    )
+
+    if registration_date:
+        try:
+            parsed_date = datetime.fromisoformat(
+                str(registration_date).replace("Z", "+00:00")
+            )
+            registration_date = parsed_date.strftime(
+                "%Y-%m-%d %H:%M"
+            )
+        except (TypeError, ValueError):
+            registration_date = str(registration_date)
+
+    row = {
+        "ID": registration_id,
+        "Name": name,
+        "Status": registration_status,
+        "Registration Date": registration_date,
+    }
+
+    for column, field_title in FIELD_TITLES.items():
+        row[column] = fields.get(field_title, "")
+
+    # Indico may use an "Other" option with a separate text field.
+    university = row.get("University/Institute", "")
+
+    if university and university.strip().lower() == "other":
+        other_value = (
+            fields.get("Other (specify)")
+            or fields.get("Other")
+            or ""
+        )
+
+        if other_value:
+            row["University/Institute"] = other_value
+
+    row["Review Status"] = None
+    row["Score"] = None
 
     return row
 
 
-def read_existing(path):
-    if not path.exists():
-        return {}
+def preserve_local_fields(new_row, old_row):
+    """Preserve assessment fields when refreshing Indico data."""
 
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        return {
-            row["ID"]: row
-            for row in csv.DictReader(f)
-        }
+    if not old_row:
+        return new_row
 
+    new_row["Review Status"] = old_row.get("Review Status")
+    new_row["Score"] = old_row.get("Score")
+
+    return new_row
+
+
+# ---------------------------------------------------------------------
+# Existing participant records
+# ---------------------------------------------------------------------
+
+def read_existing(event):
+    """Load existing participant records from PostgreSQL."""
+
+    rows = db.load_participants(event)
+
+    return {
+        str(row["ID"]): row
+        for row in rows
+        if row.get("ID") is not None
+    }
+
+
+def save_assessment_fields(event, rows):
+    """Persist assessment fields without replacing Indico registration data."""
+
+    existing = read_existing(event)
+
+    for row in rows:
+        registration_id = str(row.get("ID", ""))
+
+        if registration_id not in existing:
+            continue
+
+        existing[registration_id]["Review Status"] = row.get(
+            "Review Status"
+        )
+        existing[registration_id]["Score"] = row.get("Score")
+
+    db.save_participants(event, list(existing.values()))
+
+
+# ---------------------------------------------------------------------
+# Registration synchronisation
+# ---------------------------------------------------------------------
 
 def fetch_rows(
     event_id,
@@ -174,249 +340,188 @@ def fetch_rows(
     pause=0.1,
     progress_callback=None,
 ):
-    """
-    Fetch registrations from Indico.
+    """Fetch registrations from Indico.
 
-    progress_callback, when supplied, receives:
-        progress_callback(processed_count, total_count)
+    Existing registrations are reused unless a full refresh is requested,
+    the registration is new, or its status is configured for refreshing.
+
+    Failed detail requests preserve the existing participant record.
     """
 
-    base = (
-        f"{BASE_URL}/api/checkin/event/"
-        f"{event_id}/forms/{form_id}/registrations"
+    token = os.environ.get("INDICO_API_TOKEN")
+
+    if not token:
+        raise RuntimeError("INDICO_API_TOKEN is not configured.")
+
+    base_url = (
+        f"{BASE_URL}/api/checkin/event/{event_id}"
+        f"/forms/{form_id}/registrations"
     )
+
+    session = requests.Session()
+
+    response_data = _get_json(
+        session,
+        f"{base_url}/",
+        token,
+    )
+
+    if isinstance(response_data, dict):
+        registrations = (
+            response_data.get("registrations")
+            or response_data.get("results")
+            or []
+        )
+    else:
+        registrations = response_data
 
     rows = []
-    new = 0
-    refreshed = 0
-    failed = 0
+    new_count = 0
+    refreshed_count = 0
+    failed_count = 0
 
-    # Reuse one HTTP session for the listing and all registration
-    # detail requests. This allows HTTP connections to be reused.
-    with requests.Session() as session:
-
-        listing = _get_json(
-            f"{base}/",
-            session=session
-        )
-
-        if isinstance(listing, dict):
-            listing = listing.get(
-                "registrations",
-                listing.get("results", [])
-            )
-
-        total = len(listing)
-        processed = 0
-
-        if progress_callback:
-            progress_callback(0, total)
-
-        for item in listing:
-
-            detail_request_attempted = False
-
-            try:
-                rid = str(item["id"])
-                old = existing.get(rid)
-
-                # Some listing responses already contain all
-                # registration data. Use it without another request.
-                if "registration_data" in item:
-
-                    new_row = extract_row(item)
-
-                    rows.append(
-                        preserve_local_fields(new_row, old)
-                    )
-
-                    if old is None:
-                        new += 1
-
-                    continue
-
-                needs = (
-                    full
-                    or old is None
-                    or old.get("Status") in REFRESH_STATES
-                )
-
-                # Keep existing data when this registration does
-                # not need to be fetched again.
-                if not needs:
-                    rows.append(old)
-                    continue
-
-                detail_request_attempted = True
-
-                try:
-                    registration = _get_json(
-                        f"{base}/{rid}",
-                        session=session
-                    )
-
-                    new_row = extract_row(registration)
-
-                    rows.append(
-                        preserve_local_fields(new_row, old)
-                    )
-
-                    if old is None:
-                        new += 1
-                    else:
-                        refreshed += 1
-
-                except requests.exceptions.RequestException:
-                    failed += 1
-
-                    # Keep the previous row if the detail request
-                    # fails. Do not discard existing local data.
-                    if old:
-                        rows.append(old)
-
-            finally:
-                # Preserve the existing pause after individual
-                # registration requests. No pause is added for
-                # registrations that do not need a detail request.
-                if detail_request_attempted and pause:
-                    time.sleep(pause)
-
-                processed += 1
-
-                if progress_callback:
-                    progress_callback(processed, total)
-
-    return rows, {
-        "new": new,
-        "refreshed": refreshed,
-        "failed": failed,
-    }
-
-
-def save_assessment_fields(event_id, form_id, updates):
-    path = data_path(event_id, form_id)
-    rows = read_existing(path)
-
-    for update in updates.to_dict("records"):
-        rid = str(update["ID"])
-
-        if rid not in rows:
-            continue
-
-        rows[rid]["Score"] = update["Score"]
-        rows[rid]["Review Status"] = update["Review Status"]
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    fd, tmp = tempfile.mkstemp(
-        dir=path.parent,
-        suffix=".tmp"
-    )
-
-    with os.fdopen(
-        fd,
-        "w",
-        newline="",
-        encoding="utf-8-sig"
-    ) as f:
-
-        writer = csv.DictWriter(
-            f,
-            fieldnames=COLUMNS,
-            extrasaction="ignore"
-        )
-
-        writer.writeheader()
-        writer.writerows(rows.values())
-
-    os.replace(tmp, path)
-
-
-def sync_event(event, full=False, progress_callback=None):
-    key = f"{event['event_id']}_{event['form_id']}"
-
-    status = load_status()
+    total = len(registrations)
 
     try:
-        path = data_path(
-            event["event_id"],
-            event["form_id"]
-        )
+        for index, registration in enumerate(registrations, start=1):
+            registration_id = _registration_id(registration)
+            old_row = existing.get(registration_id)
 
-        rows, stats = fetch_rows(
+            needs_detail = (
+                full
+                or old_row is None
+                or old_row.get("Status") in REFRESH_STATES
+            )
+
+            try:
+                if "registration_data" in registration and not needs_detail:
+                    row = extract_row(registration)
+
+                elif "registration_data" in registration and old_row is None:
+                    row = extract_row(registration)
+
+                elif needs_detail:
+                    detail_url = f"{base_url}/{registration_id}"
+
+                    detail = _get_json(
+                        session,
+                        detail_url,
+                        token,
+                    )
+
+                    row = extract_row(detail)
+
+                    if old_row is None:
+                        new_count += 1
+                    else:
+                        refreshed_count += 1
+
+                    if pause:
+                        time.sleep(pause)
+
+                else:
+                    row = dict(old_row)
+
+                row = preserve_local_fields(row, old_row)
+                rows.append(row)
+
+            except requests.RequestException:
+                failed_count += 1
+
+                if old_row:
+                    rows.append(old_row)
+
+            except (ValueError, KeyError, TypeError):
+                failed_count += 1
+
+                if old_row:
+                    rows.append(old_row)
+
+            if progress_callback:
+                progress_callback(index, total)
+
+    finally:
+        session.close()
+
+    return rows, new_count, refreshed_count, failed_count
+
+
+# ---------------------------------------------------------------------
+# Event synchronisation
+# ---------------------------------------------------------------------
+
+def sync_event(
+    event,
+    full=False,
+    pause=0.1,
+    progress_callback=None,
+):
+    """Synchronise one event from Indico into PostgreSQL."""
+
+    started_at = datetime.now(timezone.utc)
+
+    status = {
+        "time": started_at.isoformat(),
+        "new": 0,
+        "refreshed": 0,
+        "failed": 0,
+        "full": bool(full),
+        "error": None,
+    }
+
+    try:
+        db.save_event(event)
+
+        existing = read_existing(event)
+
+        rows, new_count, refreshed_count, failed_count = fetch_rows(
             event["event_id"],
             event["form_id"],
-            read_existing(path),
+            existing,
             full=full,
+            pause=pause,
             progress_callback=progress_callback,
         )
 
-        # Write the refreshed CSV only after fetching has completed.
-        # If fetching fails before this point, the previous CSV
-        # remains untouched.
-        path.parent.mkdir(parents=True, exist_ok=True)
+        db.save_participants(event, rows)
 
-        fd, tmp = tempfile.mkstemp(
-            dir=path.parent,
-            suffix=".tmp"
-        )
+        status.update({
+            "new": new_count,
+            "refreshed": refreshed_count,
+            "failed": failed_count,
+        })
 
-        with os.fdopen(
-            fd,
-            "w",
-            newline="",
-            encoding="utf-8-sig"
-        ) as f:
+    except Exception as exc:
+        status["error"] = f"{type(exc).__name__}: {exc}"
 
-            writer = csv.DictWriter(
-                f,
-                fieldnames=COLUMNS
+    try:
+        db.save_sync_status(event, status)
+    except Exception as exc:
+        if status["error"]:
+            status["error"] += (
+                f" | Could not save sync status: {exc}"
+            )
+        else:
+            status["error"] = (
+                f"Could not save sync status: {exc}"
             )
 
-            writer.writeheader()
-            writer.writerows(rows)
-
-        os.replace(tmp, path)
-
-        status[key] = {
-            "time": datetime.now(
-                timezone.utc
-            ).isoformat(timespec="seconds"),
-            "count": len(rows),
-            "new": stats["new"],
-            "refreshed": stats["refreshed"],
-            "failed": stats["failed"],
-            "full": full,
-            "error": None,
-        }
-
-    except Exception as e:
-
-        prev = status.get(key, {})
-
-        status[key] = {
-            **prev,
-            "error": f"{type(e).__name__}: {e}"
-        }
-
-    _write_atomic(
-        STATUS_FILE,
-        json.dumps(status, indent=2)
-    )
-
-    return status[key]
+    return status
 
 
-def sync_all(full=False):
-    for event in load_events():
+def sync_all(full=False, pause=0.1):
+    """Synchronise all configured events."""
 
-        result = sync_event(
+    events = load_events()
+    results = {}
+
+    for event in events:
+        key = f"{event['event_id']}_{event['form_id']}"
+
+        results[key] = sync_event(
             event,
-            full=full
+            full=full,
+            pause=pause,
         )
 
-        print(
-            datetime.now().isoformat(timespec="seconds"),
-            event.get("name"),
-            result
-        )
+    return results

@@ -8,7 +8,6 @@ Version 2.2.0
 - TOTP replay protection.
 """
 
-import base64
 import hmac
 import io
 import os
@@ -18,57 +17,48 @@ import pyotp
 import qrcode
 from cryptography.fernet import Fernet
 
-from participant_manager.paths import DATA_DIR
-
 
 # v2.0.0 - MFA configuration
 ISSUER = "CHPC Events Dashboard"
-KEY_FILE = DATA_DIR / ".totp.key"
 
 
 # v2.0.0 - Secure Fernet key management
-def get_fernet() -> Fernet:
-    """Return the Fernet instance used to encrypt TOTP secrets."""
+def _configured_key() -> str | None:
+    """Find the Fernet key in the environment or Streamlit secrets."""
     key = os.environ.get("TOTP_ENC_KEY")
-
     if key:
-        return Fernet(key.encode())
-
-    if KEY_FILE.exists():
-        return Fernet(KEY_FILE.read_bytes())
-
-    from authentication import auth
-
-    users = auth.load_users()
-    enrolled_users = [
-        username
-        for username, user in users.items()
-        if user.get("totp_enrolled") and user.get("totp_secret")
-    ]
-
-    if enrolled_users:
-        raise RuntimeError(
-            "The MFA encryption key is missing, but enrolled users "
-            "have encrypted TOTP secrets. Restore the original key."
-        )
-
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    new_key = Fernet.generate_key()
+        return key
 
     try:
-        fd = os.open(
-            KEY_FILE,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o600,
+        import streamlit as st
+
+        return st.secrets["security"]["totp_enc_key"]
+    except Exception:
+        return None
+
+
+def get_fernet() -> Fernet:
+    """Return the Fernet instance used to encrypt TOTP secrets.
+
+    The key lives outside the database (environment variable
+    TOTP_ENC_KEY or ``[security] totp_enc_key`` in secrets.toml) so a
+    database leak alone cannot expose TOTP secrets. A key is never
+    generated automatically: a new key would make every enrolled
+    user's stored secret undecryptable.
+    """
+    key = _configured_key()
+
+    if not key:
+        raise RuntimeError(
+            "MFA encryption key is not configured. Set TOTP_ENC_KEY or "
+            "[security] totp_enc_key in .streamlit/secrets.toml. For an "
+            "existing deployment, reuse the key from data/.totp.key. "
+            "For a brand-new deployment generate one with: python -c "
+            "\"from cryptography.fernet import Fernet; "
+            "print(Fernet.generate_key().decode())\""
         )
 
-        with os.fdopen(fd, "wb") as key_file:
-            key_file.write(new_key)
-
-    except FileExistsError:
-        new_key = KEY_FILE.read_bytes()
-
-    return Fernet(new_key)
+    return Fernet(key.encode() if isinstance(key, str) else key)
 
 
 # v2.0.0 - Generate and provision TOTP secrets
@@ -94,7 +84,7 @@ def generate_qr_code(uri: str) -> bytes:
 
 # v2.0.0 - Encrypt and decrypt TOTP secrets
 def encrypt_secret(secret: str) -> str:
-    """Encrypt a TOTP secret before saving it to users.json."""
+    """Encrypt a TOTP secret before saving it to the database."""
     return get_fernet().encrypt(secret.encode()).decode()
 
 

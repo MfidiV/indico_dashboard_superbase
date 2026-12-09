@@ -1,5 +1,5 @@
 
-"""JSON-backed authentication using scrypt password hashes.
+"""Database-backed authentication using scrypt password hashes.
 
 Version 2.0.0
 """
@@ -7,16 +7,12 @@ Version 2.0.0
 import base64
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
-import tempfile
 import time
 
-from participant_manager.paths import DATA_DIR
-
-USERS_FILE = DATA_DIR / "users.json"
+from database import repository as db
 
 # v2.3.0 - Added Coordinator as a supported account role.
 ROLES = ("admin", "coordinator", "champion")
@@ -34,38 +30,13 @@ TEMP_PASSWORD_DAYS = 7
 _ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
-# v2.0.0 - User storage
+# User storage (PostgreSQL ``users`` table via the repository layer)
 def load_users() -> dict:
-    if not USERS_FILE.exists():
-        return {}
-
-    try:
-        return json.loads(USERS_FILE.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"User database is invalid: {USERS_FILE}"
-        ) from exc
+    return db.load_users()
 
 
 def save_users(users: dict) -> None:
-    """Save user records atomically with restrictive permissions."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-    fd, temp_path = tempfile.mkstemp(dir=DATA_DIR)
-
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(users, file, indent=2)
-            file.flush()
-            os.fsync(file.fileno())
-
-        os.chmod(temp_path, 0o600)
-        os.replace(temp_path, USERS_FILE)
-        os.chmod(USERS_FILE, 0o600)
-
-    finally:
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
+    db.save_users(users)
 
 
 # v2.0.0 - scrypt password hashing
@@ -198,9 +169,7 @@ def apply_temp_password(user: dict, password: str):
 
 # v2.0.0 - User deletion
 def delete_user(username):
-    users = load_users()
-    users.pop((username or "").strip().lower(), None)
-    save_users(users)
+    db.delete_user((username or "").strip().lower())
 
 
 # v2.0.0 - Build a new user record
