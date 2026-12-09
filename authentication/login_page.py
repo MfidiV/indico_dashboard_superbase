@@ -1,4 +1,8 @@
-"""Version 2.0.0 - Login and mandatory TOTP MFA."""
+
+"""Login and mandatory TOTP MFA for the Indico Dashboard.
+
+Version 2.2.0
+"""
 
 import threading
 import time
@@ -6,6 +10,8 @@ import time
 import streamlit as st
 
 from authentication import auth, mfa
+from utils.audit_log import log_event
+
 
 MAX_FAILS = 5
 LOCKOUT_SECONDS = 300
@@ -16,10 +22,7 @@ _lock = threading.Lock()
 
 # v2.0.0 - Layout
 def _narrow():
-    """Centred column so forms stay compact on the wide app layout.
-
-    Widen or narrow by changing the ratios, e.g. [1, 1.5, 1] or [2, 3, 2].
-    """
+    """Centred column so forms stay compact on the wide app layout."""
     _, col, _ = st.columns([1, 2, 1])
     return col
 
@@ -29,15 +32,21 @@ def is_locked(user):
     return user.get("locked_until", 0) > time.time()
 
 
+# v2.2.0 - Track failed authentication attempts and account lockouts
 def register_failure(users, username):
     user = users[username]
     user["fails"] = user.get("fails", 0) + 1
 
+    locked = False
+
     if user["fails"] >= MAX_FAILS:
         user["locked_until"] = time.time() + LOCKOUT_SECONDS
         user["fails"] = 0
+        locked = True
 
     auth.save_users(users)
+
+    return locked
 
 
 def reset_failures(user):
@@ -57,7 +66,25 @@ def clear_session():
         st.session_state.pop(key, None)
 
 
+# v2.2.0 - Logout with audit logging
 def logout():
+    current_user = st.session_state.get("user")
+
+    if current_user:
+        log_event(
+            action="LOGOUT",
+            username=current_user.get("username"),
+            role=current_user.get("role"),
+        )
+    else:
+        username = st.session_state.get("auth_username")
+
+        if username:
+            log_event(
+                action="AUTHENTICATION_CANCELLED",
+                username=username,
+            )
+
     clear_session()
     st.rerun()
 
@@ -67,11 +94,7 @@ def after_password_stage(user):
 
 
 def _pending_username():
-    """Username of the user who passed the password step.
-
-    If the session lost it (or the account was removed meanwhile), restart
-    from the sign-in screen instead of raising a KeyError.
-    """
+    """Return the username that passed the password stage."""
     username = st.session_state.get("auth_username")
 
     if not username or username not in auth.load_users():
@@ -81,7 +104,7 @@ def _pending_username():
     return username
 
 
-# v2.0.0 - Complete authentication after MFA
+# v2.2.0 - Complete authentication and record successful login
 def complete_login(username):
     stored_user = auth.load_users()[username]
 
@@ -95,15 +118,20 @@ def complete_login(username):
     st.session_state.stage = "authenticated"
     st.session_state.last_active = time.time()
 
+    log_event(
+        action="LOGIN_SUCCESS",
+        username=username,
+        role=stored_user.get("role"),
+    )
+
     st.session_state.pop("auth_username", None)
     st.session_state.pop("pending_secret", None)
 
 
-# v2.0.0 - Password login
+# v2.2.0 - Password login with audit logging
 def login_screen():
     st.title("Sign in")
 
-    # Shown once after an idle timeout (see authenticated_screen)
     if st.session_state.pop("expired", False):
         st.warning("You were signed out due to inactivity.")
 
@@ -120,6 +148,14 @@ def login_screen():
         user = users.get(username)
 
         if user and is_locked(user):
+            log_event(
+                action="LOGIN_BLOCKED",
+                username=username,
+                role=user.get("role"),
+                result="failure",
+                details={"reason": "account_locked"},
+            )
+
             st.error("Account temporarily locked. Try again later.")
             return
 
@@ -130,6 +166,14 @@ def login_screen():
                 user.get("must_change_password")
                 and user.get("temp_expires", 0) < time.time()
             ):
+                log_event(
+                    action="LOGIN_BLOCKED",
+                    username=username,
+                    role=user.get("role"),
+                    result="failure",
+                    details={"reason": "temporary_password_expired"},
+                )
+
                 st.error(
                     "Your temporary password has expired. "
                     "Please ask the administrator for a new one."
@@ -149,16 +193,35 @@ def login_screen():
             st.rerun()
 
         else:
+            locked = False
+
             if user:
-                register_failure(users, username)
+                locked = register_failure(users, username)
             else:
-                # Equalise timing for unknown accounts
+                # Equalise timing for unknown accounts.
                 auth.hash_password(password or "", b"\0" * 16)
+
+            log_event(
+                action="LOGIN_FAILED",
+                username=username or None,
+                role=user.get("role") if user else None,
+                result="failure",
+                details={"reason": "invalid_credentials"},
+            )
+
+            if locked:
+                log_event(
+                    action="ACCOUNT_LOCKED",
+                    username=username,
+                    role=user.get("role"),
+                    result="failure",
+                    details={"duration_seconds": LOCKOUT_SECONDS},
+                )
 
             st.error("Invalid username or password.")
 
 
-# v2.0.0 - Forced first-login password change
+# v2.2.0 - Forced first-login password change with audit logging
 def force_change_screen():
     username = _pending_username()
 
@@ -200,6 +263,15 @@ def force_change_screen():
                 user.pop("temp_expires", None)
                 auth.save_users(users)
 
+                log_event(
+                    action="PASSWORD_CHANGED",
+                    username=username,
+                    role=user.get("role"),
+                    details={
+                        "method": "forced_temporary_password_change"
+                    },
+                )
+
         if error:
             st.error(error)
         else:
@@ -210,7 +282,7 @@ def force_change_screen():
         logout()
 
 
-# v2.0.0 - TOTP enrollment
+# v2.2.0 - TOTP enrollment with audit logging
 def mfa_setup_screen():
     username = _pending_username()
 
@@ -223,8 +295,6 @@ def mfa_setup_screen():
         "code to enable MFA."
     )
 
-    # The secret lives only in this session until it is confirmed;
-    # it is never written to disk before that.
     if "pending_secret" not in st.session_state:
         st.session_state.pending_secret = mfa.generate_secret()
 
@@ -238,7 +308,6 @@ def mfa_setup_screen():
         st.code(secret)
 
     with st.form("mfa_enrollment"):
-        # max_chars=7 so a code pasted as "123 456" is not truncated
         code = st.text_input("Authenticator code", max_chars=7)
         submitted = st.form_submit_button("Verify and enable MFA")
 
@@ -246,6 +315,13 @@ def mfa_setup_screen():
         step = mfa.verify_code(secret, code)
 
         if step is None:
+            log_event(
+                action="MFA_ENROLLMENT_FAILED",
+                username=username,
+                result="failure",
+                details={"reason": "invalid_code"},
+            )
+
             st.error("Code incorrect or expired. Try the next code.")
         else:
             with _lock:
@@ -258,6 +334,12 @@ def mfa_setup_screen():
 
                 auth.save_users(users)
 
+            log_event(
+                action="MFA_ENROLLMENT_SUCCESS",
+                username=username,
+                role=user.get("role"),
+            )
+
             complete_login(username)
             st.rerun()
 
@@ -265,7 +347,7 @@ def mfa_setup_screen():
         logout()
 
 
-# v2.0.0 - TOTP verification
+# v2.2.0 - TOTP verification with audit logging
 def _check_mfa_login(username, code):
     """Validate the login code. Shows the error itself; returns True on success."""
     with _lock:
@@ -273,12 +355,28 @@ def _check_mfa_login(username, code):
         user = users[username]
 
         if is_locked(user):
+            log_event(
+                action="MFA_VERIFICATION_BLOCKED",
+                username=username,
+                role=user.get("role"),
+                result="failure",
+                details={"reason": "account_locked"},
+            )
+
             st.error("Account temporarily locked. Try again later.")
             return False
 
         try:
             secret = mfa.decrypt_secret(user["totp_secret"])
         except Exception:
+            log_event(
+                action="MFA_VERIFICATION_ERROR",
+                username=username,
+                role=user.get("role"),
+                result="failure",
+                details={"reason": "secret_decryption_failed"},
+            )
+
             st.error(
                 "Unable to access your MFA secret. "
                 "Please contact the administrator."
@@ -292,7 +390,25 @@ def _check_mfa_login(username, code):
         )
 
         if step is None:
-            register_failure(users, username)
+            locked = register_failure(users, username)
+
+            log_event(
+                action="MFA_VERIFICATION_FAILED",
+                username=username,
+                role=user.get("role"),
+                result="failure",
+                details={"reason": "invalid_or_reused_code"},
+            )
+
+            if locked:
+                log_event(
+                    action="ACCOUNT_LOCKED",
+                    username=username,
+                    role=user.get("role"),
+                    result="failure",
+                    details={"duration_seconds": LOCKOUT_SECONDS},
+                )
+
             st.error("Invalid authenticator code.")
             return False
 
@@ -300,9 +416,16 @@ def _check_mfa_login(username, code):
         reset_failures(user)
         auth.save_users(users)
 
+        log_event(
+            action="MFA_VERIFICATION_SUCCESS",
+            username=username,
+            role=user.get("role"),
+        )
+
     return True
 
 
+# v2.2.0 - MFA verification page with audit logging
 def mfa_verify_screen():
     username = _pending_username()
 
@@ -324,9 +447,10 @@ def mfa_verify_screen():
         logout()
 
 
-# v2.0.0 - Password change with password and TOTP verification
+# v2.2.0 - Password change with audit logging
 def change_password_page():
     username = st.session_state.user["username"]
+    role = st.session_state.user.get("role")
 
     with _narrow():
         st.header("Change password")
@@ -373,7 +497,29 @@ def change_password_page():
                         step = None
 
                     if not password_valid or step is None:
-                        register_failure(users, username)
+                        locked = register_failure(users, username)
+
+                        log_event(
+                            action="PASSWORD_CHANGE_FAILED",
+                            username=username,
+                            role=role,
+                            result="failure",
+                            details={
+                                "reason": "invalid_password_or_mfa"
+                            },
+                        )
+
+                        if locked:
+                            log_event(
+                                action="ACCOUNT_LOCKED",
+                                username=username,
+                                role=role,
+                                result="failure",
+                                details={
+                                    "duration_seconds": LOCKOUT_SECONDS
+                                },
+                            )
+
                         error = (
                             "Current password or authenticator code "
                             "is incorrect."
@@ -384,20 +530,37 @@ def change_password_page():
                         reset_failures(user)
                         auth.save_users(users)
 
+                        log_event(
+                            action="PASSWORD_CHANGED",
+                            username=username,
+                            role=role,
+                            details={
+                                "method": "password_and_mfa_verification"
+                            },
+                        )
+
         if error:
             st.error(error)
         else:
             st.success("Password updated successfully.")
 
 
-# v2.0.0 - Authenticated session timeout
+# v2.2.0 - Authenticated session timeout with audit logging
 def authenticated_screen():
     now = time.time()
     last_active = st.session_state.get("last_active", now)
 
     if now - last_active > IDLE_TIMEOUT:
+        current_user = st.session_state.get("user", {})
+
+        log_event(
+            action="SESSION_TIMEOUT",
+            username=current_user.get("username"),
+            role=current_user.get("role"),
+            details={"timeout_seconds": IDLE_TIMEOUT},
+        )
+
         clear_session()
-        # The message is displayed by login_screen after the rerun
         st.session_state["expired"] = True
         st.rerun()
 
@@ -421,7 +584,7 @@ def render_login():
         login_screen()
 
 
-# v2.0.0 - Logout
+# v2.2.0 - Logout
 def render_logout():
     if st.button("Log out"):
         logout()

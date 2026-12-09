@@ -107,7 +107,7 @@ def render_champion_dashboard(
 
     st.dataframe(
         display_data,
-        use_container_width=True,
+        width='stretch',
         hide_index=True
     )
 

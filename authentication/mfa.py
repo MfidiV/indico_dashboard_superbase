@@ -1,7 +1,7 @@
 
 """MFA helpers for the Indico Dashboard.
 
-Version 2.0.0
+Version 2.2.0
 - TOTP secret generation and verification.
 - QR-code provisioning.
 - Fernet encryption of secrets at rest.
@@ -20,6 +20,7 @@ from cryptography.fernet import Fernet
 
 from participant_manager.paths import DATA_DIR
 
+
 # v2.0.0 - MFA configuration
 ISSUER = "CHPC Events Dashboard"
 KEY_FILE = DATA_DIR / ".totp.key"
@@ -27,14 +28,7 @@ KEY_FILE = DATA_DIR / ".totp.key"
 
 # v2.0.0 - Secure Fernet key management
 def get_fernet() -> Fernet:
-    """Return the Fernet instance used to encrypt TOTP secrets.
-
-    Production should provide TOTP_ENC_KEY through the environment.
-    Local development uses a protected key file.
-
-    Never silently generate a replacement key if enrolled users
-    already have encrypted TOTP secrets.
-    """
+    """Return the Fernet instance used to encrypt TOTP secrets."""
     key = os.environ.get("TOTP_ENC_KEY")
 
     if key:
@@ -43,8 +37,6 @@ def get_fernet() -> Fernet:
     if KEY_FILE.exists():
         return Fernet(KEY_FILE.read_bytes())
 
-    # Do not create a replacement key if existing MFA records depend
-    # on a key that is now missing.
     from authentication import auth
 
     users = auth.load_users()
@@ -69,10 +61,11 @@ def get_fernet() -> Fernet:
             os.O_WRONLY | os.O_CREAT | os.O_EXCL,
             0o600,
         )
+
         with os.fdopen(fd, "wb") as key_file:
             key_file.write(new_key)
+
     except FileExistsError:
-        # Another process created the key at the same time.
         new_key = KEY_FILE.read_bytes()
 
     return Fernet(new_key)
@@ -129,7 +122,6 @@ def verify_code(
 
     totp = pyotp.TOTP(secret)
     current_time = time.time() if now is None else now
-
     current_step = int(current_time // totp.interval)
 
     for offset in (-1, 0, 1):

@@ -4,6 +4,50 @@
 All notable changes to this project will be documented in this file.
 
 The project follows Semantic Versioning (MAJOR.MINOR.PATCH).
+## [2.3.0] - 2026-12-02
+
+### Added
+- Added Coordinator as a third user role alongside Admin and Champion.
+- Added Coordinator access to the Participants page.
+- Added Coordinator access to assessment result review.
+- Added Coordinator access to the Champions Dashboard across all institutions.
+- Added Coordinator access to Champion institution assignment management.
+- Added Coordinator permission to add and remove events.
+- Added Coordinator permission to refresh and fully refresh Indico participant data.
+
+### Changed
+- Updated authentication role validation to support Coordinator accounts.
+- Updated dashboard navigation to provide staff-level access to Coordinators.
+- Preserved the Manage Champions radio-button submenu.
+- Coordinators see Champion Assignments but not Champion Accounts.
+
+### Security
+- Restricted assessment approval and rejection decisions to Admin accounts.
+- Restricted bulk Indico approval and rejection actions to Admin accounts.
+- Restricted Champion password and MFA administration to Admin accounts.
+- Preserved Champion event and institution restrictions.
+
+## [2.2.0] - 2026-12-02
+
+### Added
+- Added structured audit logging with rotating flat-file storage outside the project directory.
+- Added logging support for successful and failed authentication events.
+- Added administrative Champion password reset audit logging.
+- Added administrative Champion MFA reset audit logging.
+- Added individual user account creation audit logging.
+
+
+## [2.1.0] - 2026-12-02
+
+### Added
+- Added Manage Champions navigation submenu.
+- Added Champion Assignments submenu for existing institution assignment functionality.
+- Added Champion Accounts administration page.
+- Added Champion temporary password reset functionality.
+- Added Champion MFA reset functionality.
+
+### Changed
+- Renamed Manage Champions page to Champion Assignments.
 
 
 ## [2.0.0] - 2026-12-01

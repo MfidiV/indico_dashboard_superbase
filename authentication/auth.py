@@ -18,7 +18,8 @@ from participant_manager.paths import DATA_DIR
 
 USERS_FILE = DATA_DIR / "users.json"
 
-ROLES = ("admin", "champion")
+# v2.3.0 - Added Coordinator as a supported account role.
+ROLES = ("admin", "coordinator", "champion")
 
 # v2.0.0 - Password policy and scrypt configuration
 SCRYPT_N = 2**14
@@ -200,15 +201,6 @@ def delete_user(username):
     users = load_users()
     users.pop((username or "").strip().lower(), None)
     save_users(users)
-
-
-# v2.0.0 - Apply temporary passwords and force first-login changes
-def apply_temp_password(user: dict, password: str):
-    set_password(user, password)
-    user["must_change_password"] = True
-    user["temp_expires"] = time.time() + TEMP_PASSWORD_DAYS * 86400
-    user["fails"] = 0
-    user["locked_until"] = 0
 
 
 # v2.0.0 - Build a new user record

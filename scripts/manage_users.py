@@ -1,5 +1,5 @@
 
-"""Version 2.0.0 - Indico Dashboard user administration.
+"""Version 2.2.0 - Indico Dashboard user administration.
 
 Examples:
     python scripts/manage_users.py add admin@example.com --role admin
@@ -9,6 +9,7 @@ Examples:
     python scripts/manage_users.py reset admin@example.com --clear-mfa
     python scripts/manage_users.py delete admin@example.com
 """
+
 import getpass
 import argparse
 import os
@@ -20,6 +21,18 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 
 from authentication import auth
+from utils.audit_log import log_event
+
+
+# v2.2.0 - Identify CLI operations in the audit log.
+def _log_cli_event(action, result, details):
+    log_event(
+        action,
+        username="cli",
+        role="system",
+        result=result,
+        details=details,
+    )
 
 
 # v2.0.0 - Add an individual user
@@ -30,11 +43,29 @@ def cmd_add(args):
     confirm = getpass.getpass("Confirm password: ")
 
     if password != confirm:
+        _log_cli_event(
+            "USER_ACCOUNT_CREATE",
+            "failure",
+            {
+                "target_username": username,
+                "target_role": args.role,
+                "reason": "passwords_did_not_match",
+            },
+        )
         sys.exit("Passwords do not match.")
 
     error = auth.validate_new_password(password)
 
     if error:
+        _log_cli_event(
+            "USER_ACCOUNT_CREATE",
+            "failure",
+            {
+                "target_username": username,
+                "target_role": args.role,
+                "reason": "password_validation_failed",
+            },
+        )
         sys.exit(error)
 
     try:
@@ -45,7 +76,39 @@ def cmd_add(args):
             args.location,
         )
     except ValueError as exc:
+        _log_cli_event(
+            "USER_ACCOUNT_CREATE",
+            "failure",
+            {
+                "target_username": username,
+                "target_role": args.role,
+                "reason": "account_creation_failed",
+            },
+        )
         sys.exit(str(exc))
+    except Exception:
+        _log_cli_event(
+            "USER_ACCOUNT_CREATE",
+            "failure",
+            {
+                "target_username": username,
+                "target_role": args.role,
+                "reason": "account_creation_error",
+            },
+        )
+        raise
+
+    # v2.2.0 - Record successful account creation.
+    _log_cli_event(
+        "USER_ACCOUNT_CREATE",
+        "success",
+        {
+            "target_username": username,
+            "target_role": args.role,
+            "location": args.location,
+            "method": "individual",
+        },
+    )
 
     print(f"Created {username} with role {args.role}.")
 
@@ -109,13 +172,50 @@ def cmd_create(args):
                 file.write(f"{username}\t{password}\n")
     except Exception:
         output.unlink(missing_ok=True)
+
+        for username, _ in created:
+            _log_cli_event(
+                "USER_ACCOUNT_CREATE",
+                "failure",
+                {
+                    "target_username": username,
+                    "target_role": args.role,
+                    "method": "bulk",
+                    "reason": "temporary_password_file_error",
+                },
+            )
         raise
 
     try:
         auth.save_users(users)
     except Exception:
         output.unlink(missing_ok=True)
+
+        for username, _ in created:
+            _log_cli_event(
+                "USER_ACCOUNT_CREATE",
+                "failure",
+                {
+                    "target_username": username,
+                    "target_role": args.role,
+                    "method": "bulk",
+                    "reason": "account_save_failed",
+                },
+            )
         raise
+
+    # v2.2.0 - Record each successfully created account.
+    for username, _ in created:
+        _log_cli_event(
+            "USER_ACCOUNT_CREATE",
+            "success",
+            {
+                "target_username": username,
+                "target_role": args.role,
+                "location": args.location,
+                "method": "bulk",
+            },
+        )
 
     print(f"Created {len(created)} account(s).")
     print(f"Temporary passwords saved to: {output}")
@@ -158,19 +258,82 @@ def cmd_reset(args):
     users = auth.load_users()
 
     if username not in users:
+        _log_cli_event(
+            "USER_PASSWORD_RESET",
+            "failure",
+            {
+                "target_username": username,
+                "reason": "account_not_found",
+            },
+        )
+
+        if args.clear_mfa:
+            _log_cli_event(
+                "USER_MFA_RESET",
+                "failure",
+                {
+                    "target_username": username,
+                    "reason": "account_not_found",
+                },
+            )
+
         sys.exit(f"No such user: {username}")
 
     password = auth.generate_temp_password()
     user = users[username]
 
-    auth.apply_temp_password(user, password)
+    try:
+        auth.apply_temp_password(user, password)
+
+        if args.clear_mfa:
+            user.pop("totp_secret", None)
+            user.pop("last_totp_step", None)
+            user["totp_enrolled"] = False
+
+        auth.save_users(users)
+
+    except Exception:
+        _log_cli_event(
+            "USER_PASSWORD_RESET",
+            "failure",
+            {
+                "target_username": username,
+                "reason": "password_reset_error",
+            },
+        )
+
+        if args.clear_mfa:
+            _log_cli_event(
+                "USER_MFA_RESET",
+                "failure",
+                {
+                    "target_username": username,
+                    "reason": "mfa_reset_error",
+                },
+            )
+        raise
+
+    # v2.2.0 - Record password reset without logging the temporary password.
+    _log_cli_event(
+        "USER_PASSWORD_RESET",
+        "success",
+        {
+            "target_username": username,
+            "target_role": user.get("role"),
+            "method": "temporary_password",
+        },
+    )
 
     if args.clear_mfa:
-        user.pop("totp_secret", None)
-        user.pop("last_totp_step", None)
-        user["totp_enrolled"] = False
-
-    auth.save_users(users)
+        # v2.2.0 - Record MFA reset without logging MFA secrets.
+        _log_cli_event(
+            "USER_MFA_RESET",
+            "success",
+            {
+                "target_username": username,
+                "target_role": user.get("role"),
+            },
+        )
 
     print(f"User: {username}")
     print(f"Temporary password: {password}")
@@ -187,15 +350,57 @@ def cmd_delete(args):
     users = auth.load_users()
 
     if username not in users:
+        _log_cli_event(
+            "USER_ACCOUNT_DELETE",
+            "failure",
+            {
+                "target_username": username,
+                "reason": "account_not_found",
+            },
+        )
         sys.exit(f"No such user: {username}")
+
+    target_role = users[username].get("role")
 
     confirm = input(f"Delete {username}? Type YES to confirm: ")
 
     if confirm != "YES":
+        # v2.2.0 - Record cancelled deletion attempts.
+        _log_cli_event(
+            "USER_ACCOUNT_DELETE",
+            "cancelled",
+            {
+                "target_username": username,
+                "target_role": target_role,
+            },
+        )
         print("Deletion cancelled.")
         return
 
-    auth.delete_user(username)
+    try:
+        auth.delete_user(username)
+    except Exception:
+        _log_cli_event(
+            "USER_ACCOUNT_DELETE",
+            "failure",
+            {
+                "target_username": username,
+                "target_role": target_role,
+                "reason": "account_deletion_error",
+            },
+        )
+        raise
+
+    # v2.2.0 - Record successful account deletion.
+    _log_cli_event(
+        "USER_ACCOUNT_DELETE",
+        "success",
+        {
+            "target_username": username,
+            "target_role": target_role,
+        },
+    )
+
     print(f"Deleted {username}.")
 
 

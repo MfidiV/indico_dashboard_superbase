@@ -12,7 +12,7 @@ from champions.access import add_effective_institution
 # v1.0.5 - Render the dedicated Champion management page
 def render_champion_management(event, participants_df):
 
-    st.title("Manage Champions")
+    st.title("Chammpions Assignment")
 
     st.caption(
         f"{event['name']} · "
@@ -62,7 +62,7 @@ def render_champion_management(event, participants_df):
     st.dataframe(
         pd.DataFrame(assignment_rows),
         hide_index=True,
-        use_container_width=True
+        width='stretch'
     )
 
     st.divider()
@@ -138,7 +138,7 @@ def render_champion_management(event, participants_df):
     if st.button(
         "Save assignments",
         type="primary",
-        use_container_width=True
+        width='stretch'
     ):
 
         ca.set_champion_institutions(

@@ -42,21 +42,33 @@ def show_batch_result(label, result):
         st.dataframe(
             pd.DataFrame(failed),
             hide_index=True,
-            use_container_width=True
+            width='stretch'
         )
 
 
 def render_assessment_page(selected, participants_df, user):
     """
     Render the assessment CSV review and Indico decision workflow.
+
+    v2.3.0:
+    Admins and Coordinators can review assessment results.
+    Only Admins can execute Indico approval/rejection decisions.
     """
 
-    # Only administrators can access this page.
-    if user.get("role") != "admin":
+    # v2.3.0 - Allow Admin and Coordinator access to assessment review.
+    role = user.get("role")
+
+    if role not in ("admin", "coordinator"):
         st.error(
-            "Only administrators can process assessment results."
+            "You do not have permission to access assessment results."
         )
         return
+
+    is_admin = role == "admin"
+
+    # v2.3.0 - Prevent a non-Admin from using a previously stored decision plan.
+    if not is_admin:
+        st.session_state.pop("assess_plan", None)
 
     st.caption(
         f"Event {selected['event_id']} · "
@@ -64,22 +76,18 @@ def render_assessment_page(selected, participants_df, user):
     )
 
     st.write(
-    "Upload the assessment results Excel file. Participants are matched by email: "
-    "a score at or above the pass mark is approved, a lower score is rejected. "
-    "Only pending participants are changed, and participants who are not "
-    "in the Excel file are left alone. This uses every participant of the event, "
-    "not just the filtered ones."
+        "Upload the assessment results Excel file. Participants are matched by email: "
+        "a score at or above the pass mark is approved, a lower score is rejected. "
+        "Only pending participants are changed, and participants who are not "
+        "in the Excel file are left alone. This uses every participant of the event, "
+        "not just the filtered ones."
     )
 
     # ---------------- fixed pass mark ----------------
 
     pass_mark = asm.PASS_MARK
 
-    # st.info(
-    #     f"Fixed pass mark: **{pass_mark}**"
-    # )
-
-     # ---------------- previous processing result ----------------
+    # ---------------- previous processing result ----------------
 
     prev = st.session_state.get("assess_result")
 
@@ -225,7 +233,7 @@ def render_assessment_page(selected, participants_df, user):
                     st.dataframe(
                         plan[name_],
                         hide_index=True,
-                        use_container_width=True
+                        width='stretch'
                     )
 
             # ---------------- prepare decisions ----------------
@@ -235,7 +243,8 @@ def render_assessment_page(selected, participants_df, user):
                 + len(plan["reject"])
             )
 
-            if st.button(
+            # v2.3.0 - Only Admins can prepare Indico decisions.
+            if is_admin and st.button(
                 f"Apply decisions ({n_act})",
                 type="primary",
                 disabled=n_act == 0,
@@ -251,9 +260,10 @@ def render_assessment_page(selected, participants_df, user):
 
     # ---------------- confirmation ----------------
 
+    # v2.3.0 - Only Admins can access the confirmation workflow.
     ap = st.session_state.get("assess_plan")
 
-    if ap:
+    if ap and is_admin:
 
         n_app = len(ap["approve"])
         n_rej = len(ap["reject"])
@@ -310,7 +320,8 @@ def render_assessment_page(selected, participants_df, user):
                         ap["approve"],
                         "approve",
                         user["username"],
-                        progress=make_progress(0)
+                        progress=make_progress(0),
+                        role=user["role"]
                     )
 
                 # If approvals stop early, do not continue
@@ -331,7 +342,8 @@ def render_assessment_page(selected, participants_df, user):
                         ap["reject"],
                         "reject",
                         user["username"],
-                        progress=make_progress(n_app)
+                        progress=make_progress(n_app),
+                        role=user["role"]
                     )
 
                 # Save results for display.

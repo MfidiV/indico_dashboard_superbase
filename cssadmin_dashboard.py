@@ -1,4 +1,3 @@
-
 import pandas as pd
 import streamlit as st
 import re
@@ -17,6 +16,9 @@ from champions.dashboard import render_champion_dashboard
 
 # v1.0.5 - Import dedicated Champion management page
 from champions.management import render_champion_management
+
+# v2.1.0 - Import Champion account administration
+from champions.accounts import render_accounts_page
 
 
 # Centred layout for the login screens (matches the test dashboard),
@@ -75,6 +77,61 @@ def get_app_version():
         return "dev"
 
 
+def sync_with_progress(event, full=False):
+    """
+    Run an Indico sync and display registration-level progress.
+
+    The progress callback is called by fetch_data.fetch_rows()
+    after each registration has been processed.
+    """
+
+    progress_bar = st.progress(
+        0.0,
+        text="Connecting to Indico..."
+    )
+
+    progress_caption = st.empty()
+
+    def update_progress(current, total):
+
+        if total == 0:
+            progress_bar.progress(
+                1.0,
+                text="No registrations found."
+            )
+
+            progress_caption.caption(
+                "There are no registrations to process."
+            )
+
+            return
+
+        percentage = current / total
+
+        progress_bar.progress(
+            percentage,
+            text=(
+                f"Processing registrations: "
+                f"{current:,} / {total:,}"
+            )
+        )
+
+        progress_caption.caption(
+            f"{current:,} of {total:,} registrations processed."
+        )
+
+    result = fd.sync_event(
+        event,
+        full=full,
+        progress_callback=update_progress
+    )
+
+    progress_bar.empty()
+    progress_caption.empty()
+
+    return result
+
+
 APP_VERSION = get_app_version()
 
 
@@ -84,7 +141,11 @@ APP_VERSION = get_app_version()
 user = get_current_user()
 route_user(user)
 
-is_admin = user["role"] == "admin"
+# v2.3.0 - Separate Admin, Coordinator and Champion permissions.
+role = user["role"]
+is_admin = role == "admin"
+is_coordinator = role == "coordinator"
+is_staff = is_admin or is_coordinator
 
 events = fd.load_events()
 
@@ -100,38 +161,126 @@ with st.sidebar:
     # v1.0.2 - Use shared logout handler
     render_logout()
 
-    # Page navigation
+    # v2.1.0 - Main navigation and Manage Champions submenu
     st.divider()
     st.subheader("Navigation")
 
-    # v1.0.5 - Provide role-based page navigation
-    if is_admin:
-        page_options = [
+    # v2.3.0 - Admins and Coordinators have staff navigation.
+    main_pages = (
+        [
             "Participants",
             "Process assessment results",
-            "Champions Dashboard",
-            "Manage Champions"
-        ]
-    else:
-        page_options = [
             "Champions Dashboard"
         ]
+        if is_staff
+        else [
+            "Champions Dashboard"
+        ]
+    )
 
-    page = st.radio(
+    # v2.3.0 - Coordinators can manage assignments, but not accounts.
+    manage_pages = []
+
+    if is_staff:
+        manage_pages.append("Champion Assignments")
+
+    if is_admin:
+        manage_pages.append("Accounts")
+
+    # v2.1.0 - Keep the selected page valid for the current role
+    valid_pages = list(main_pages)
+    valid_pages.extend(manage_pages)
+
+    if st.session_state.get("app_page") not in valid_pages:
+        st.session_state["app_page"] = main_pages[0]
+
+    page = st.session_state.get(
+        "app_page",
+        main_pages[0]
+    )
+
+    # v2.1.0 - Keep main navigation radio selection in sync
+    main_page_selection = (
+        page
+        if page in main_pages
+        else main_pages[0]
+    )
+
+    if (
+        st.session_state.get("main_page_choice")
+        != main_page_selection
+    ):
+        st.session_state["main_page_choice"] = main_page_selection
+
+    # v2.3.0 - Keep Manage Champions radio selection valid for each role.
+    if is_staff:
+
+        manage_page_selection = (
+            page
+            if page in manage_pages
+            else manage_pages[0]
+        )
+
+        if (
+            st.session_state.get("manage_champions_choice")
+            != manage_page_selection
+        ):
+            st.session_state["manage_champions_choice"] = (
+                manage_page_selection
+            )
+
+    def select_main_page():
+        st.session_state["app_page"] = (
+            st.session_state["main_page_choice"]
+        )
+
+    def select_manage_page():
+        st.session_state["app_page"] = (
+            st.session_state["manage_champions_choice"]
+        )
+
+    # v2.1.0 - Main navigation radio buttons
+    st.radio(
         "Select page",
-        page_options,
-        key="app_page",
+        main_pages,
+        key="main_page_choice",
+        on_change=select_main_page,
         label_visibility="collapsed"
     )
 
-    # Event selection
+    # v2.3.0 - Keep the existing radio-button submenu.
+    # Coordinators see Champion Assignments only.
+    if is_staff:
+
+        with st.expander(
+            "Manage Champions",
+            expanded=page in manage_pages
+        ):
+
+            st.radio(
+                "Manage Champions",
+                manage_pages,
+                key="manage_champions_choice",
+                on_change=select_manage_page,
+                label_visibility="collapsed"
+            )
+
+    # v2.1.0 - Get the currently selected page
+    page = st.session_state.get(
+        "app_page",
+        main_pages[0]
+    )
+
+    # ---------------- event selection ----------------
+
     st.divider()
     st.subheader("Events")
 
-    # v1.0.4 - Restrict Champions to events assigned to them
+    # v2.3.0 - Coordinators can access all events.
+    # Champions remain restricted to their assigned events.
     available_events = (
         events
-        if is_admin
+        if is_staff
         else ca.events_for_champion(
             events,
             user["username"]
@@ -170,12 +319,14 @@ with st.sidebar:
     else:
         st.caption(
             "No events have been assigned to you."
-            if not is_admin
+            if not is_staff
             else "No events yet."
         )
 
-    # Add event
-    if is_admin:
+    # ---------------- add event ----------------
+
+    # v2.3.0 - Admins and Coordinators can add and remove events.
+    if is_staff:
 
         with st.expander(
             "➕ Add event",
@@ -207,7 +358,7 @@ with st.sidebar:
 
                 submitted = st.form_submit_button(
                     "Add and fetch data",
-                    use_container_width=True
+                    width='stretch'
                 )
 
             if submitted:
@@ -275,9 +426,26 @@ with st.sidebar:
             fd.save_events(events)
             st.rerun()
 
-        st.caption(
-            f"Indico Dashboard · v{APP_VERSION}"
+    # v2.3.0 - Show version for all roles.
+    st.caption(
+        f"Indico Dashboard · v{APP_VERSION}"
+    )
+
+
+# ---------------- Champion Accounts page ----------------
+
+# v2.1.0 - Accounts management does not require an event selection
+if page == "Accounts":
+
+    # v2.3.0 - Champion account administration remains Admin-only.
+    if not is_admin:
+        st.error(
+            "You do not have permission to access this page."
         )
+        st.stop()
+
+    render_accounts_page()
+    st.stop()
 
 
 # ---------------- event selection check ----------------
@@ -287,13 +455,13 @@ if not selected:
 
     st.title(
         "Participant Dashboard"
-        if is_admin
+        if is_staff
         else "Champions Dashboard"
     )
 
     st.info(
         "Add an event from the left panel to get started."
-        if is_admin
+        if is_staff
         else "No events have been assigned to you yet. "
              "Please contact an administrator."
     )
@@ -301,13 +469,13 @@ if not selected:
     st.stop()
 
 
-# ---------------- Champion management page ----------------
+# ---------------- Champion Assignments page ----------------
 
-# v1.0.5 - Render Champion management in the main page area
-# This handler must remain outside the st.sidebar block.
-if page == "Manage Champions":
+# v2.1.0 - Render Champion Assignments
+if page == "Champion Assignments":
 
-    if not is_admin:
+    # v2.3.0 - Admins and Coordinators can manage assignments.
+    if not is_staff:
         st.error(
             "You do not have permission to access this page."
         )
@@ -338,7 +506,9 @@ if page == "Champions Dashboard":
 
         st.stop()
 
-    if is_admin:
+    # v2.3.0 - Admins and Coordinators see all institutions.
+    # Champions remain restricted to assigned institutions.
+    if is_staff:
 
         assigned_institutions = None
 
@@ -383,6 +553,7 @@ if page == "Process assessment results":
 
         st.stop()
 
+    # v2.3.0 - The assessment page enforces Admin-only decisions.
     render_assessment_page(
         selected,
         df,
@@ -393,6 +564,13 @@ if page == "Process assessment results":
 
 
 # ---------------- participants page ----------------
+
+# v2.3.0 - Only staff roles can access the Participants page.
+if not is_staff:
+    st.error(
+        "You do not have permission to access this page."
+    )
+    st.stop()
 
 st.title(selected["name"])
 
@@ -438,44 +616,64 @@ with top[0]:
         )
 
 
-if is_admin:
+# v2.3.0 - Admins and Coordinators can refresh event data.
+with top[1]:
 
-    with top[1]:
+    if st.button(
+        "🔄 Refresh",
+        width='stretch',
+        help="Only fetches new registrants"
+    ):
 
-        if st.button(
-            "🔄 Refresh",
-            use_container_width=True,
-            help="Only fetches new registrants"
-        ):
+        result = sync_with_progress(
+            selected,
+            full=False
+        )
 
-            with st.spinner(
-                "Fetching new registrants..."
-            ):
+        if result.get("error"):
+            st.error(
+                f"Refresh failed: {result['error']}"
+            )
 
-                fd.sync_event(selected)
+        else:
+            st.success(
+                f"Refresh complete. "
+                f"{result.get('new', 0)} new registration(s), "
+                f"{result.get('refreshed', 0)} refreshed, "
+                f"{result.get('failed', 0)} failed."
+            )
 
-            st.cache_data.clear()
-            st.rerun()
+        st.cache_data.clear()
+        st.rerun()
 
-    with top[2]:
 
-        if st.button(
-            "♻️ Full refresh",
-            use_container_width=True,
-            help="Re-fetches every registrant"
-        ):
+with top[2]:
 
-            with st.spinner(
-                "Re-fetching everyone (this can take a while)..."
-            ):
+    if st.button(
+        "♻️ Full refresh",
+        width='stretch',
+        help="Re-fetches every registrant"
+    ):
 
-                fd.sync_event(
-                    selected,
-                    full=True
-                )
+        result = sync_with_progress(
+            selected,
+            full=True
+        )
 
-            st.cache_data.clear()
-            st.rerun()
+        if result.get("error"):
+            st.error(
+                f"Full refresh failed: {result['error']}"
+            )
+
+        else:
+            st.success(
+                f"Full refresh complete. "
+                f"{result.get('count', 0)} registrations saved, "
+                f"{result.get('failed', 0)} failed."
+            )
+
+        st.cache_data.clear()
+        st.rerun()
 
 
 df = get_event_df(selected)
@@ -581,8 +779,9 @@ if sel_years:
     ]
 
 
-# ---------------- bulk actions (admin) ----------------
+# ---------------- bulk actions (admin only) ----------------
 
+# v2.3.0 - Coordinators cannot execute bulk approval/rejection.
 if is_admin:
 
     st.subheader("Bulk actions")
@@ -624,7 +823,7 @@ if is_admin:
             st.dataframe(
                 pd.DataFrame(failed),
                 hide_index=True,
-                use_container_width=True
+                width='stretch'
             )
 
         if st.button("Dismiss"):
@@ -650,21 +849,22 @@ if is_admin:
 
     b1, b2, _ = st.columns([1, 1, 4])
 
-    if b1.button(
-        "✅ Approve",
-        disabled=targets.empty,
-        use_container_width=True
-    ):
+    # Hide the approve button for now, since we don't have a use case for it yet here.
+    # # if b1.button(
+    # #     "✅ Approve",
+    # #     disabled=targets.empty,
+    # #     width='stretch'
+    # # ):
 
-        st.session_state.bulk = {
-            "action": "approve",
-            "ids": targets["ID"].tolist()
-        }
+    #     st.session_state.bulk = {
+    #         "action": "approve",
+    #         "ids": targets["ID"].tolist()
+    #     }
 
     if b2.button(
         "❌ Reject",
         disabled=targets.empty,
-        use_container_width=True
+        width='stretch'
     ):
 
         st.session_state.bulk = {
@@ -703,7 +903,7 @@ if is_admin:
             st.dataframe(
                 people,
                 hide_index=True,
-                use_container_width=True,
+                width='stretch',
                 height=200
             )
 
@@ -732,7 +932,9 @@ if is_admin:
                     progress=lambda i, total: bar.progress(
                         i / total,
                         text=f"{i}/{total}"
-                    )
+                    ),
+                    # v2.3.0 - Explicitly pass the authenticated role.
+                    role=user["role"]
                 )
 
                 res["action"] = verb
@@ -812,7 +1014,7 @@ st.subheader("Participants")
 
 st.dataframe(
     view,
-    use_container_width=True,
+    width='stretch',
     hide_index=True
 )
 
