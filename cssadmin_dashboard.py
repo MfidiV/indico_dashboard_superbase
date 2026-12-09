@@ -33,29 +33,29 @@ st.set_page_config(
 
 # ---------------- data loading ----------------
 
-@st.cache_data(show_spinner=False)
-def load_df(path: str, mtime: float) -> pd.DataFrame:
-    # mtime is part of the cache key, so a fresh cron run
-    # invalidates the cache automatically.
-    return pd.read_csv(
-        path,
-        dtype=str,
-        encoding="utf-8-sig"
-    ).fillna("")
+@st.cache_data(show_spinner=False, ttl=300)
+def load_df(event_id: int, form_id: int) -> pd.DataFrame | None:
+    # Cached for five minutes; every sync, approval and assessment
+    # action calls st.cache_data.clear() so changes appear immediately.
+    rows = fd.load_participant_rows(
+        {"event_id": event_id, "form_id": form_id}
+    )
+
+    if not rows:
+        return None
+
+    return (
+        pd.DataFrame(rows)
+        .reindex(columns=fd.COLUMNS)
+        .fillna("")
+        .astype(str)
+    )
 
 
 def get_event_df(event):
-    path = fd.data_path(
-        event["event_id"],
-        event["form_id"]
-    )
-
-    if not path.exists():
-        return None
-
     return load_df(
-        str(path),
-        path.stat().st_mtime
+        int(event["event_id"]),
+        int(event["form_id"])
     )
 
 

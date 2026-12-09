@@ -2,6 +2,7 @@ streamlit
 pandas
 requests
 python-dotenv
+psycopg[binary]
 
 # version2
 pyotp

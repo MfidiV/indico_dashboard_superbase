@@ -1,52 +1,9 @@
-"""Manage event-specific Champion institution assignments."""
+"""Manage event-specific Champion institution assignments.
 
-import json
-import os
-import tempfile
+Stored in the ``champion_assignments`` table via the repository layer.
+"""
 
-from participant_manager.paths import DATA_DIR
-
-
-# v1.0.4 - Store Champion assignments separately from user accounts
-ASSIGNMENTS_FILE = DATA_DIR / "champion_assignments.json"
-
-
-# v1.0.4 - Load all saved Champion assignments
-def load_assignments():
-    try:
-        return json.loads(
-            ASSIGNMENTS_FILE.read_text(encoding="utf-8")
-        )
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-
-# v1.0.4 - Save assignments using an atomic file replacement
-def save_assignments(assignments):
-    ASSIGNMENTS_FILE.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    fd, temp_path = tempfile.mkstemp(
-        dir=ASSIGNMENTS_FILE.parent,
-        suffix=".tmp"
-    )
-
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(
-                assignments,
-                file,
-                indent=2,
-                ensure_ascii=False
-            )
-
-        os.replace(temp_path, ASSIGNMENTS_FILE)
-
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+from database import repository as db
 
 
 # v1.0.4 - Generate a unique key for each event and registration form
@@ -56,47 +13,20 @@ def event_key(event):
 
 # v1.0.4 - Get institutions assigned to a Champion for an event
 def get_champion_institutions(event, username):
-    assignments = load_assignments()
-
-    event_assignments = assignments.get(
-        event_key(event),
-        {}
-    )
-
-    return event_assignments.get(
-        username.strip().lower(),
-        []
-    )
+    return db.get_champion_institutions(event, username)
 
 
 # v1.0.4 - Save institution assignments for one Champion
-def set_champion_institutions(event, username, institutions):
-    assignments = load_assignments()
-
-    key = event_key(event)
-    username = username.strip().lower()
-
-    assignments.setdefault(key, {})
-
-    assignments[key][username] = sorted({
-        str(institution).strip()
-        for institution in institutions
-        if str(institution).strip()
-    })
-
-    save_assignments(assignments)
+def set_champion_institutions(
+    event, username, institutions, assigned_by=None
+):
+    db.set_champion_institutions(
+        event, username, institutions, assigned_by=assigned_by
+    )
 
 
 # v1.0.4 - Find events assigned to a Champion
 def events_for_champion(events, username):
-    assignments = load_assignments()
-    username = username.strip().lower()
+    keys = db.event_keys_for_champion(username)
 
-    return [
-        event
-        for event in events
-        if assignments.get(
-            event_key(event),
-            {}
-        ).get(username)
-    ]
+    return [event for event in events if event_key(event) in keys]

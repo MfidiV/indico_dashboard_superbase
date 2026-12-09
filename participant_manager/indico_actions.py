@@ -1,22 +1,16 @@
 
 """Bulk approve/reject Indico registrations and record an audit trail."""
 
-import csv
 import os
-import tempfile
 import time
 from datetime import datetime, timezone
 
 import requests
 
+from database import repository as db
 from participant_manager import fetch_data as fd
 
-# v2.3.0 - Audit and action configuration.
-AUDIT_FILE = fd.DATA_DIR / "action_log.csv"
-AUDIT_COLUMNS = [
-    "time_utc", "user", "action", "event_id", "form_id",
-    "registration_id", "name", "ok", "http_status", "status_after", "note",
-]
+# v2.3.0 - Action configuration. Audit rows go to the audit_logs table.
 MAX_CONSECUTIVE_FAILURES = 3
 REJECT_VARIANTS = [
     {"submitted": "1", "rejection_reason": ""},
@@ -49,7 +43,10 @@ def _current_row(event_id, form_id, registration_id):
         f"{fd.BASE_URL}/api/checkin/event/{event_id}/forms/"
         f"{form_id}/registrations/{registration_id}"
     )
-    return fd.extract_row(fd._get_json(url))
+    token = os.environ["INDICO_API_TOKEN"]
+
+    with requests.Session() as session:
+        return fd.extract_row(fd._get_json(session, url, token))
 
 
 def _is_done(action, status):
@@ -86,32 +83,25 @@ def _run(event_id, form_id, action, rid):
     return response, after, False
 
 
-def _write_rows(path, rows):
-    fd_, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-
-    with os.fdopen(fd_, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames=fd.COLUMNS,
-            extrasaction="ignore",
-        )
-        writer.writeheader()
-        writer.writerows(rows)
-
-    os.replace(tmp, path)
-
-
-def _append_audit(lines):
-    AUDIT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    new_file = not AUDIT_FILE.exists()
-
-    with open(AUDIT_FILE, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=AUDIT_COLUMNS)
-
-        if new_file:
-            writer.writeheader()
-
-        writer.writerows(lines)
+def _record_audit(user, role, action, lines):
+    """Persist per-registration action results to audit_logs."""
+    db.add_audit_logs([
+        {
+            "action": f"registration_{action}",
+            "username": user,
+            "role": role,
+            "result": "success" if line["ok"] else "failure",
+            "created_at": datetime.fromisoformat(line["time_utc"]),
+            "details": {
+                key: line[key]
+                for key in (
+                    "event_id", "form_id", "registration_id", "name",
+                    "http_status", "status_after", "note",
+                )
+            },
+        }
+        for line in lines
+    ])
 
 
 # v2.3.0 - Only Admins may execute Indico approval/rejection actions.
@@ -125,82 +115,88 @@ def bulk_change(event, ids, action, user, progress=None, role=None):
         raise ValueError("action must be 'approve' or 'reject'")
 
     event_id, form_id = event["event_id"], event["form_id"]
-    path = fd.data_path(event_id, form_id)
-    rows = fd.read_existing(path)
+    rows = fd.read_existing(event)
+    changed = {}
 
     results, audit = [], []
     in_a_row, stopped = 0, False
 
-    for i, rid in enumerate(ids, 1):
-        rid = str(rid)
+    try:
+        for i, rid in enumerate(ids, 1):
+            rid = str(rid)
 
-        res = {
-            "ID": rid,
-            "Name": rows.get(rid, {}).get("Name", ""),
-            "ok": False,
-            "http": None,
-            "status_after": "",
-            "note": "",
-        }
+            res = {
+                "ID": rid,
+                "Name": rows.get(rid, {}).get("Name", ""),
+                "ok": False,
+                "http": None,
+                "status_after": "",
+                "note": "",
+            }
 
-        try:
-            response, after, ok = _run(
-                event_id,
-                form_id,
-                action,
-                rid,
-            )
-
-            res["http"] = response.status_code
-            rows[rid] = after
-            res["status_after"] = after["Status"]
-            res["ok"] = ok
-
-            if not ok:
-                res["note"] = (
-                    f"HTTP {response.status_code}, status unchanged"
+            try:
+                response, after, ok = _run(
+                    event_id,
+                    form_id,
+                    action,
+                    rid,
                 )
 
-                if response.is_redirect:
-                    res["note"] += (
-                        f" (redirect to "
-                        f"{response.headers.get('Location')})"
+                res["http"] = response.status_code
+                changed[rid] = fd.preserve_local_fields(after, rows.get(rid))
+                res["status_after"] = after["Status"]
+                res["ok"] = ok
+
+                if not ok:
+                    res["note"] = (
+                        f"HTTP {response.status_code}, status unchanged"
                     )
 
-        except requests.exceptions.RequestException as e:
-            res["note"] = f"{type(e).__name__}: {e}"
+                    if response.is_redirect:
+                        res["note"] += (
+                            f" (redirect to "
+                            f"{response.headers.get('Location')})"
+                        )
 
-        results.append(res)
+            except requests.exceptions.RequestException as e:
+                res["note"] = f"{type(e).__name__}: {e}"
 
-        audit.append({
-            "time_utc": datetime.now(timezone.utc).isoformat(
-                timespec="seconds"
-            ),
-            "user": user,
-            "action": action,
-            "event_id": event_id,
-            "form_id": form_id,
-            "registration_id": rid,
-            "name": res["Name"],
-            "ok": res["ok"],
-            "http_status": res["http"],
-            "status_after": res["status_after"],
-            "note": res["note"],
-        })
+            results.append(res)
 
-        in_a_row = 0 if res["ok"] else in_a_row + 1
+            audit.append({
+                "time_utc": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+                "user": user,
+                "action": action,
+                "event_id": event_id,
+                "form_id": form_id,
+                "registration_id": rid,
+                "name": res["Name"],
+                "ok": res["ok"],
+                "http_status": res["http"],
+                "status_after": res["status_after"],
+                "note": res["note"],
+            })
 
-        if progress:
-            progress(i, len(ids))
+            in_a_row = 0 if res["ok"] else in_a_row + 1
 
-        if in_a_row >= MAX_CONSECUTIVE_FAILURES:
-            stopped = True
-            break
+            if progress:
+                progress(i, len(ids))
 
-        time.sleep(0.2)
+            if in_a_row >= MAX_CONSECUTIVE_FAILURES:
+                stopped = True
+                break
 
-    _write_rows(path, rows.values())
-    _append_audit(audit)
+            time.sleep(0.2)
+
+    finally:
+        # Actions already sent to Indico must always be recorded.
+        if changed:
+            db.save_participants(event, list(changed.values()))
+
+        if audit:
+            _record_audit(user, role, action, audit)
 
     return {
         "results": results,

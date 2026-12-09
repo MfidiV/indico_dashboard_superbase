@@ -14,3 +14,7 @@ __pycache__/
 
 # Logs
 *.log
+
+
+#infusion database
+.streamlit/secrets.toml
