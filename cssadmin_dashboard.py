@@ -19,9 +19,13 @@ from champions.dashboard import render_champion_dashboard
 from champions.management import render_champion_management
 
 
+# Centred layout for the login screens (matches the test dashboard),
+# wide layout once the user is signed in.
+_authenticated = st.session_state.get("stage") == "authenticated"
+
 st.set_page_config(
     page_title="Participant Dashboard",
-    layout="wide"
+    layout="wide" if _authenticated else "centered",
 )
 
 
