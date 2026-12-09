@@ -62,7 +62,7 @@ def render_champion_management(event, participants_df):
     st.dataframe(
         pd.DataFrame(assignment_rows),
         hide_index=True,
-        use_container_width=True
+        width='stretch'
     )
 
     st.divider()
@@ -138,7 +138,7 @@ def render_champion_management(event, participants_df):
     if st.button(
         "Save assignments",
         type="primary",
-        use_container_width=True
+        width='stretch'
     ):
 
         ca.set_champion_institutions(

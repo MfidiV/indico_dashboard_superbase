@@ -1,4 +1,3 @@
-
 """Fetch Indico registrations and maintain local event CSV files."""
 
 import csv
@@ -19,19 +18,17 @@ BASE_URL = os.environ.get("INDICO_BASE_URL", "https://indico.global")
 EVENTS_FILE = DATA_DIR / "events.json"
 STATUS_FILE = DATA_DIR / "sync_status.json"
 
-# v1.0.6 - Include contact and dietary information for Champions
 FIELD_TITLES = {
     "Title": "Title",
     "Email Address": "Email Address",
     "University/Institute": "University/Institute",
     "Preferred designated location": "Preferred designated location",
     "Degree": "Degree",
-    "Years of Study": "Years of Study",
+    "Years of Study": "Year of Study",
     "Phone Number": "Phone Number",
-    "Food Requirements": "Food  Requirements",  # v2.0.0
+    "Food Requirements": "Food  Requirements",
 }
 
-# v1.0.1 - Add persistent local assessment fields
 COLUMNS = (
     ["ID", "Name", "Status", "Registration Date"]
     + list(FIELD_TITLES)
@@ -41,22 +38,18 @@ COLUMNS = (
 REFRESH_STATES = ()
 
 
-# v1.0.1 - Preserve local assessment information during Indico sync
 def preserve_local_fields(new_row, old_row):
     if old_row:
         new_row["Review Status"] = old_row.get("Review Status", "")
         new_row["Score"] = old_row.get("Score", "")
-
     return new_row
 
 
 def _write_atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-
     with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
         f.write(text)
-
     os.replace(tmp, path)
 
 
@@ -86,10 +79,13 @@ def data_path(event_id, form_id):
     return DATA_DIR / f"event_{event_id}_form_{form_id}.csv"
 
 
-def _get_json(url):
+def _get_json(url, session=None):
+    """Fetch JSON using the supplied session when available."""
     token = os.environ["INDICO_API_TOKEN"]
 
-    response = requests.get(
+    client = session if session is not None else requests
+
+    response = client.get(
         url,
         headers={
             "Authorization": f"Bearer {token}",
@@ -110,7 +106,11 @@ def field_value(field):
             c["id"]: c["caption"].strip()
             for c in field.get("choices", [])
         }
-        return "; ".join(choices.get(cid, cid) for cid in data)
+
+        return "; ".join(
+            choices.get(cid, cid)
+            for cid in data
+        )
 
     return "" if data is None else str(data)
 
@@ -125,9 +125,9 @@ def extract_row(reg):
     reg_date = reg.get("registration_date")
 
     if reg_date:
-        reg_date = datetime.fromisoformat(reg_date).strftime(
-            "%Y-%m-%d %H:%M"
-        )
+        reg_date = datetime.fromisoformat(
+            reg_date
+        ).strftime("%Y-%m-%d %H:%M")
 
     row = {
         "ID": reg["id"],
@@ -155,7 +155,6 @@ def extract_row(reg):
     return row
 
 
-# v1.0.1 - Read existing registrations from local CSV
 def read_existing(path):
     if not path.exists():
         return {}
@@ -167,59 +166,125 @@ def read_existing(path):
         }
 
 
-# v1.0.1 - Fetch and update participant registrations
-def fetch_rows(event_id, form_id, existing, full=False, pause=0.1):
+def fetch_rows(
+    event_id,
+    form_id,
+    existing,
+    full=False,
+    pause=0.1,
+    progress_callback=None,
+):
+    """
+    Fetch registrations from Indico.
+
+    progress_callback, when supplied, receives:
+        progress_callback(processed_count, total_count)
+    """
+
     base = (
         f"{BASE_URL}/api/checkin/event/"
         f"{event_id}/forms/{form_id}/registrations"
     )
 
-    listing = _get_json(f"{base}/")
+    rows = []
+    new = 0
+    refreshed = 0
+    failed = 0
 
-    if isinstance(listing, dict):
-        listing = listing.get(
-            "registrations",
-            listing.get("results", [])
+    # Reuse one HTTP session for the listing and all registration
+    # detail requests. This allows HTTP connections to be reused.
+    with requests.Session() as session:
+
+        listing = _get_json(
+            f"{base}/",
+            session=session
         )
 
-    rows, new, refreshed, failed = [], 0, 0, 0
+        if isinstance(listing, dict):
+            listing = listing.get(
+                "registrations",
+                listing.get("results", [])
+            )
 
-    for item in listing:
-        rid = str(item["id"])
-        old = existing.get(rid)
+        total = len(listing)
+        processed = 0
 
-        if "registration_data" in item:
-            new_row = extract_row(item)
-            rows.append(preserve_local_fields(new_row, old))
-            new += old is None
-            continue
+        if progress_callback:
+            progress_callback(0, total)
 
-        needs = (
-            full
-            or old is None
-            or old.get("Status") in REFRESH_STATES
-        )
+        for item in listing:
 
-        if not needs:
-            rows.append(old)
-            continue
+            detail_request_attempted = False
 
-        try:
-            new_row = extract_row(_get_json(f"{base}/{rid}"))
-            rows.append(preserve_local_fields(new_row, old))
+            try:
+                rid = str(item["id"])
+                old = existing.get(rid)
 
-            if old is None:
-                new += 1
-            else:
-                refreshed += 1
+                # Some listing responses already contain all
+                # registration data. Use it without another request.
+                if "registration_data" in item:
 
-        except requests.exceptions.RequestException:
-            failed += 1
+                    new_row = extract_row(item)
 
-            if old:
-                rows.append(old)
+                    rows.append(
+                        preserve_local_fields(new_row, old)
+                    )
 
-        time.sleep(pause)
+                    if old is None:
+                        new += 1
+
+                    continue
+
+                needs = (
+                    full
+                    or old is None
+                    or old.get("Status") in REFRESH_STATES
+                )
+
+                # Keep existing data when this registration does
+                # not need to be fetched again.
+                if not needs:
+                    rows.append(old)
+                    continue
+
+                detail_request_attempted = True
+
+                try:
+                    registration = _get_json(
+                        f"{base}/{rid}",
+                        session=session
+                    )
+
+                    new_row = extract_row(registration)
+
+                    rows.append(
+                        preserve_local_fields(new_row, old)
+                    )
+
+                    if old is None:
+                        new += 1
+                    else:
+                        refreshed += 1
+
+                except requests.exceptions.RequestException:
+                    failed += 1
+
+                    # Keep the previous row if the detail request
+                    # fails. Do not discard existing local data.
+                    if old:
+                        rows.append(old)
+
+            finally:
+                # Preserve the existing pause after individual
+                # registration requests. No pause is added for
+                # registrations that do not need a detail request.
+                if detail_request_attempted and pause:
+                    time.sleep(pause)
+
+                processed += 1
+
+                if progress_callback:
+                    progress_callback(processed, total)
 
     return rows, {
         "new": new,
@@ -228,7 +293,6 @@ def fetch_rows(event_id, form_id, existing, full=False, pause=0.1):
     }
 
 
-# v1.0.1 - Save assessment scores and review status to event CSV
 def save_assessment_fields(event_id, form_id, updates):
     path = data_path(event_id, form_id)
     rows = read_existing(path)
@@ -243,7 +307,11 @@ def save_assessment_fields(event_id, form_id, updates):
         rows[rid]["Review Status"] = update["Review Status"]
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+
+    fd, tmp = tempfile.mkstemp(
+        dir=path.parent,
+        suffix=".tmp"
+    )
 
     with os.fdopen(
         fd,
@@ -251,20 +319,22 @@ def save_assessment_fields(event_id, form_id, updates):
         newline="",
         encoding="utf-8-sig"
     ) as f:
+
         writer = csv.DictWriter(
             f,
             fieldnames=COLUMNS,
             extrasaction="ignore"
         )
+
         writer.writeheader()
         writer.writerows(rows.values())
 
     os.replace(tmp, path)
 
 
-# v1.0.1 - Synchronise one Indico event
-def sync_event(event, full=False):
+def sync_event(event, full=False, progress_callback=None):
     key = f"{event['event_id']}_{event['form_id']}"
+
     status = load_status()
 
     try:
@@ -278,10 +348,18 @@ def sync_event(event, full=False):
             event["form_id"],
             read_existing(path),
             full=full,
+            progress_callback=progress_callback,
         )
 
+        # Write the refreshed CSV only after fetching has completed.
+        # If fetching fails before this point, the previous CSV
+        # remains untouched.
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+
+        fd, tmp = tempfile.mkstemp(
+            dir=path.parent,
+            suffix=".tmp"
+        )
 
         with os.fdopen(
             fd,
@@ -289,19 +367,21 @@ def sync_event(event, full=False):
             newline="",
             encoding="utf-8-sig"
         ) as f:
+
             writer = csv.DictWriter(
                 f,
                 fieldnames=COLUMNS
             )
+
             writer.writeheader()
             writer.writerows(rows)
 
         os.replace(tmp, path)
 
         status[key] = {
-            "time": datetime.now(timezone.utc).isoformat(
-                timespec="seconds"
-            ),
+            "time": datetime.now(
+                timezone.utc
+            ).isoformat(timespec="seconds"),
             "count": len(rows),
             "new": stats["new"],
             "refreshed": stats["refreshed"],
@@ -311,10 +391,12 @@ def sync_event(event, full=False):
         }
 
     except Exception as e:
+
         prev = status.get(key, {})
+
         status[key] = {
             **prev,
-            "error": f"{type(e).__name__}: {e}",
+            "error": f"{type(e).__name__}: {e}"
         }
 
     _write_atomic(
@@ -325,13 +407,16 @@ def sync_event(event, full=False):
     return status[key]
 
 
-# v1.0.1 - Synchronise all configured Indico events
 def sync_all(full=False):
     for event in load_events():
-        result = sync_event(event, full=full)
+
+        result = sync_event(
+            event,
+            full=full
+        )
 
         print(
             datetime.now().isoformat(timespec="seconds"),
             event.get("name"),
-            result,
+            result
         )
