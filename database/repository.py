@@ -14,7 +14,7 @@ from typing import Any, Iterable
 import pandas as pd
 from psycopg.types.json import Jsonb
 
-from database.connection import get_connection
+from database.connection import get_autocommit_connection, get_connection
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +90,7 @@ def get_database_event_id(event: dict[str, Any]) -> int | None:
     if event_id is None or form_id is None:
         return None
 
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -111,7 +111,7 @@ def get_database_event_id(event: dict[str, Any]) -> int | None:
 
 def load_events() -> list[dict[str, Any]]:
     """Load active events in the dashboard's expected event-dictionary shape."""
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -225,7 +225,7 @@ def load_participants(event: dict[str, Any]) -> list[dict[str, Any]]:
     if database_event_id is None:
         return []
 
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -282,90 +282,95 @@ def save_participants(
 
     Existing assessment review status and score are preserved when the
     incoming row does not contain a replacement value.
+
+    Rows are sent in two batched statements (pipelined by psycopg), not
+    one network round trip per participant.
     """
     database_event_id = save_event(event)
-    saved = 0
+
+    participant_params = []
+    assessment_params = []
+
+    for raw_row in participants:
+        row = _clean_row(raw_row)
+        registration_id = row.get("ID")
+        if registration_id in (None, ""):
+            continue
+
+        registration_id = str(registration_id)
+
+        score = None
+        raw_score = row.get("Score")
+        if raw_score not in (None, ""):
+            try:
+                score = float(raw_score)
+            except (TypeError, ValueError):
+                score = None
+
+        participant_params.append((
+            database_event_id,
+            registration_id,
+            str(row.get("Name") or ""),
+            str(row.get("Email Address") or ""),
+            str(row.get("University/Institute") or ""),
+            str(row.get("Status") or ""),
+            Jsonb(row),
+        ))
+        assessment_params.append((
+            str(row.get("Review Status") or ""),
+            score,
+            database_event_id,
+            registration_id,
+        ))
+
+    if not participant_params:
+        return 0
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            for raw_row in participants:
-                row = _clean_row(raw_row)
-                registration_id = row.get("ID")
-                if registration_id in (None, ""):
-                    continue
+            cur.executemany(
+                """
+                INSERT INTO public.participants
+                    (event_id, indico_registration_id, full_name, email,
+                     institution, registration_status, registration_data,
+                     synced_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                ON CONFLICT (event_id, indico_registration_id)
+                DO UPDATE SET
+                    full_name = EXCLUDED.full_name,
+                    email = EXCLUDED.email,
+                    institution = EXCLUDED.institution,
+                    registration_status = EXCLUDED.registration_status,
+                    registration_data = EXCLUDED.registration_data,
+                    synced_at = NOW(),
+                    updated_at = NOW()
+                """,
+                participant_params,
+            )
 
-                registration_id = str(registration_id)
-                name = str(row.get("Name") or "")
-                email = str(row.get("Email Address") or "")
-                institution = str(row.get("University/Institute") or "")
-                status = str(row.get("Status") or "")
-
-                cur.execute(
-                    """
-                    INSERT INTO public.participants
-                        (event_id, indico_registration_id, full_name, email,
-                         institution, registration_status, registration_data,
-                         synced_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
-                    ON CONFLICT (event_id, indico_registration_id)
-                    DO UPDATE SET
-                        full_name = EXCLUDED.full_name,
-                        email = EXCLUDED.email,
-                        institution = EXCLUDED.institution,
-                        registration_status = EXCLUDED.registration_status,
-                        registration_data = EXCLUDED.registration_data,
-                        synced_at = NOW(),
-                        updated_at = NOW()
-                    RETURNING id
-                    """,
-                    (
-                        database_event_id,
-                        registration_id,
-                        name,
-                        email,
-                        institution,
-                        status,
-                        Jsonb(row),
+            cur.executemany(
+                """
+                INSERT INTO public.assessment_results
+                    (participant_id, review_status, score, assessment_data)
+                SELECT p.id, %s::text, %s::numeric, '{}'::jsonb
+                FROM public.participants AS p
+                WHERE p.event_id = %s AND p.indico_registration_id = %s
+                ON CONFLICT (participant_id)
+                DO UPDATE SET
+                    review_status = COALESCE(
+                        NULLIF(EXCLUDED.review_status, ''),
+                        public.assessment_results.review_status
                     ),
-                )
-                participant_database_id = cur.fetchone()[0]
-
-                review_status = row.get("Review Status")
-                raw_score = row.get("Score")
-                score = None
-                if raw_score not in (None, ""):
-                    try:
-                        score = float(raw_score)
-                    except (TypeError, ValueError):
-                        score = None
-
-                cur.execute(
-                    """
-                    INSERT INTO public.assessment_results
-                        (participant_id, review_status, score, assessment_data)
-                    VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (participant_id)
-                    DO UPDATE SET
-                        review_status = COALESCE(
-                            NULLIF(EXCLUDED.review_status, ''),
-                            public.assessment_results.review_status
-                        ),
-                        score = COALESCE(
-                            EXCLUDED.score,
-                            public.assessment_results.score
-                        ),
-                        updated_at = NOW()
-                    """,
-                    (
-                        participant_database_id,
-                        str(review_status or ""),
-                        score,
-                        Jsonb({}),
+                    score = COALESCE(
+                        EXCLUDED.score,
+                        public.assessment_results.score
                     ),
-                )
-                saved += 1
+                    updated_at = NOW()
+                """,
+                assessment_params,
+            )
 
-    return saved
+    return len(participant_params)
 
 
 def save_assessment_fields(
@@ -464,7 +469,7 @@ def load_sync_status(event: dict[str, Any] | None = None):
             int(event.get("form_id", event.get("indico_form_id"))),
         )
 
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params)
             rows = cur.fetchall()
@@ -550,7 +555,7 @@ def load_users() -> dict[str, dict[str, Any]]:
     authentication code keeps working unchanged. ``totp_secret`` and
     ``temp_expires`` are only present when they have a value.
     """
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -596,40 +601,40 @@ def save_users(users: dict[str, dict[str, Any]]) -> None:
 
     This keeps the legacy whole-dictionary semantics of ``save_users``.
     Refuses to run with an empty dictionary so a failed load can never
-    wipe every account.
+    wipe every account. One pipelined transaction (two round trips).
     """
     if not users:
         raise ValueError("Refusing to save an empty user list.")
 
-    with get_connection() as conn:
+    with get_connection() as conn, conn.pipeline():
         with conn.cursor() as cur:
-            for username, u in users.items():
-                cur.execute(
-                    """
-                    INSERT INTO public.users
-                        (username, password_hash, salt, role, location,
-                         totp_secret_encrypted, totp_enrolled,
-                         last_totp_step, fails, locked_until,
-                         must_change_password, temp_expires, is_active)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                            %s, %s, %s)
-                    ON CONFLICT (username) DO UPDATE SET
-                        password_hash = EXCLUDED.password_hash,
-                        salt = EXCLUDED.salt,
-                        role = EXCLUDED.role,
-                        location = EXCLUDED.location,
-                        totp_secret_encrypted =
-                            EXCLUDED.totp_secret_encrypted,
-                        totp_enrolled = EXCLUDED.totp_enrolled,
-                        last_totp_step = EXCLUDED.last_totp_step,
-                        fails = EXCLUDED.fails,
-                        locked_until = EXCLUDED.locked_until,
-                        must_change_password =
-                            EXCLUDED.must_change_password,
-                        temp_expires = EXCLUDED.temp_expires,
-                        is_active = EXCLUDED.is_active,
-                        updated_at = NOW()
-                    """,
+            cur.executemany(
+                """
+                INSERT INTO public.users
+                    (username, password_hash, salt, role, location,
+                     totp_secret_encrypted, totp_enrolled,
+                     last_totp_step, fails, locked_until,
+                     must_change_password, temp_expires, is_active)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s)
+                ON CONFLICT (username) DO UPDATE SET
+                    password_hash = EXCLUDED.password_hash,
+                    salt = EXCLUDED.salt,
+                    role = EXCLUDED.role,
+                    location = EXCLUDED.location,
+                    totp_secret_encrypted =
+                        EXCLUDED.totp_secret_encrypted,
+                    totp_enrolled = EXCLUDED.totp_enrolled,
+                    last_totp_step = EXCLUDED.last_totp_step,
+                    fails = EXCLUDED.fails,
+                    locked_until = EXCLUDED.locked_until,
+                    must_change_password =
+                        EXCLUDED.must_change_password,
+                    temp_expires = EXCLUDED.temp_expires,
+                    is_active = EXCLUDED.is_active,
+                    updated_at = NOW()
+                """,
+                [
                     (
                         username,
                         u["pw_hash"],
@@ -644,18 +649,40 @@ def save_users(users: dict[str, dict[str, Any]]) -> None:
                         bool(u.get("must_change_password", False)),
                         u.get("temp_expires"),
                         bool(u.get("is_active", True)),
-                    ),
-                )
+                    )
+                    for username, u in users.items()
+                ],
+            )
 
+            # Remove accounts that are no longer present, detaching
+            # their references first, all in a single statement.
             cur.execute(
                 """
-                SELECT id FROM public.users
-                WHERE NOT (username = ANY(%s))
+                WITH gone AS (
+                    SELECT id FROM public.users
+                    WHERE NOT (username = ANY(%s))
+                ),
+                a AS (
+                    UPDATE public.audit_logs SET user_id = NULL
+                    WHERE user_id IN (SELECT id FROM gone)
+                ),
+                b AS (
+                    UPDATE public.assessment_results SET assessed_by = NULL
+                    WHERE assessed_by IN (SELECT id FROM gone)
+                ),
+                c AS (
+                    UPDATE public.champion_assignments SET assigned_by = NULL
+                    WHERE assigned_by IN (SELECT id FROM gone)
+                ),
+                d AS (
+                    DELETE FROM public.champion_assignments
+                    WHERE user_id IN (SELECT id FROM gone)
+                )
+                DELETE FROM public.users
+                WHERE id IN (SELECT id FROM gone)
                 """,
                 (list(users),),
             )
-            removed = [row[0] for row in cur.fetchall()]
-            _detach_and_delete_users(cur, removed)
 
 
 def delete_user(username: str) -> None:
@@ -707,7 +734,7 @@ def get_champion_institutions(
     if database_event_id is None:
         return []
 
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -775,7 +802,7 @@ def set_champion_institutions(
 
 def event_keys_for_champion(username: str) -> set[str]:
     """Return '<indico_event_id>_<indico_form_id>' keys for a Champion."""
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -795,15 +822,31 @@ def event_keys_for_champion(username: str) -> set[str]:
 # ---------------------------------------------------------------------------
 
 def add_audit_logs(records: Iterable[dict[str, Any]]) -> None:
-    """Insert audit records.
+    """Insert audit records in one pipelined round trip.
 
     Each record may contain: action (required), username, role, result,
     details (dict) and created_at (datetime; defaults to now).
     """
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            for record in records:
-                cur.execute(
+    params = [
+        (
+            record.get("username"),
+            record.get("username"),
+            record.get("role"),
+            str(record["action"]),
+            record.get("result", "success"),
+            Jsonb(_clean_value(record.get("details") or {})),
+            record.get("created_at"),
+        )
+        for record in records
+    ]
+
+    if not params:
+        return
+
+    with get_autocommit_connection() as conn:
+        with conn.pipeline():
+            with conn.cursor() as cur:
+                cur.executemany(
                     """
                     INSERT INTO public.audit_logs
                         (user_id, username, role, action, result,
@@ -814,15 +857,7 @@ def add_audit_logs(records: Iterable[dict[str, Any]]) -> None:
                         COALESCE(%s, NOW())
                     )
                     """,
-                    (
-                        record.get("username"),
-                        record.get("username"),
-                        record.get("role"),
-                        str(record["action"]),
-                        record.get("result", "success"),
-                        Jsonb(_clean_value(record.get("details") or {})),
-                        record.get("created_at"),
-                    ),
+                    params,
                 )
 
 
@@ -844,7 +879,7 @@ def add_audit_log(
 
 def count_audit_logs_from_source(source: str) -> int:
     """Count audit rows imported from a legacy file (details->'source')."""
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT COUNT(*) FROM public.audit_logs "
@@ -856,7 +891,7 @@ def count_audit_logs_from_source(source: str) -> int:
 
 def load_audit_logs(limit: int = 500) -> list[dict[str, Any]]:
     """Most recent audit records, newest first."""
-    with get_connection() as conn:
+    with get_autocommit_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """

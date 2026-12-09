@@ -20,12 +20,17 @@ if "streamlit" not in sys.modules:
     try:
         import streamlit  # noqa: F401
     except ImportError:
-        sys.modules["streamlit"] = types.SimpleNamespace(secrets={})
+            sys.modules["streamlit"] = types.SimpleNamespace(
+            secrets={},
+            cache_resource=lambda *a, **k: (lambda f: f),
+        )
 
 import database.connection as connection  # noqa: E402
 
 _URL = {"value": None}
-connection.get_connection = lambda: psycopg.connect(_URL["value"])
+connection.get_autocommit_connection = lambda: psycopg.connect(
+    _URL["value"], autocommit=True
+)
 
 from database import repository  # noqa: E402,F401  (binds patched fn)
 
