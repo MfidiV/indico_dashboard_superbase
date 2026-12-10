@@ -1,7 +1,6 @@
 
 """Bulk approve/reject Indico registrations and record an audit trail."""
 
-import os
 import time
 from datetime import datetime, timezone
 
@@ -9,6 +8,7 @@ import requests
 
 from database import repository as db
 from participant_manager import fetch_data as fd
+from utils.config import get_setting
 
 # v2.3.0 - Action configuration. Audit rows go to the audit_logs table.
 MAX_CONSECUTIVE_FAILURES = 3
@@ -19,6 +19,13 @@ REJECT_VARIANTS = [
 ]
 _reject_variant = None
 
+def _token():
+    token = get_setting("INDICO_API_TOKEN")
+
+    if not token:
+        raise RuntimeError("INDICO_API_TOKEN is not configured.")
+
+    return token
 
 def _post_action(event_id, form_id, action, fields):
     url = (
@@ -26,7 +33,7 @@ def _post_action(event_id, form_id, action, fields):
         f"{form_id}/registrations/{action}"
     )
     headers = {
-        "Authorization": f"Bearer {os.environ['INDICO_API_TOKEN']}",
+        "Authorization": f"Bearer {get_setting('INDICO_API_TOKEN')}",
         "Accept": "application/json",
     }
     return requests.post(
@@ -43,7 +50,7 @@ def _current_row(event_id, form_id, registration_id):
         f"{fd.BASE_URL}/api/checkin/event/{event_id}/forms/"
         f"{form_id}/registrations/{registration_id}"
     )
-    token = os.environ["INDICO_API_TOKEN"]
+    token = get_setting("INDICO_API_TOKEN")
 
     with requests.Session() as session:
         return fd.extract_row(fd._get_json(session, url, token))

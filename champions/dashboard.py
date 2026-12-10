@@ -32,8 +32,8 @@ def render_champion_dashboard(
     )
 
 
-    # v1.0.4 - Apply role-specific institution filtering
-    if user["role"] == "admin":
+    # v2.3.0 - Admins and Coordinators see all institutions.
+    if user["role"] in ("admin", "coordinator"):
         prepared = add_effective_institution(
             participants_df
         )
