@@ -1,17 +1,24 @@
 
-"""Version 2.2.0 - Indico Dashboard user administration.
+"""Version 2.3.0 - CSV-based bulk user administration.
 
 Examples:
     python scripts/manage_users.py add admin@example.com --role admin
-    python scripts/manage_users.py create emails.txt --role champion
+    python scripts/manage_users.py create coordinators.csv --role coordinator -o coordinator_passwords.csv
+    python scripts/manage_users.py create champions.csv --role champion -o champion_passwords.csv
     python scripts/manage_users.py list
-    python scripts/manage_users.py reset admin@example.com
-    python scripts/manage_users.py reset admin@example.com --clear-mfa
-    python scripts/manage_users.py delete admin@example.com
+    python scripts/manage_users.py reset coordinator1
+    python scripts/manage_users.py delete coordinator1
+
+CSV input columns:
+    email,username
+
+CSV output columns:
+    email,username,password
 """
 
-import getpass
 import argparse
+import csv
+import getpass
 import os
 import sys
 from pathlib import Path
@@ -98,7 +105,6 @@ def cmd_add(args):
         )
         raise
 
-    # v2.2.0 - Record successful account creation.
     _log_cli_event(
         "USER_ACCOUNT_CREATE",
         "success",
@@ -113,7 +119,8 @@ def cmd_add(args):
     print(f"Created {username} with role {args.role}.")
 
 
-# v2.0.0 - Bulk creation with temporary passwords
+# v2.3.0 - Bulk-create accounts from CSV using username as the account identifier.
+# Email is retained in the output CSV for future email automation.
 def cmd_create(args):
     source = Path(args.emails_file)
     output = Path(args.output)
@@ -126,91 +133,153 @@ def cmd_create(args):
             f"{output} already exists. Secure or delete it before continuing."
         )
 
-    emails = []
-    for line in source.read_text(encoding="utf-8").splitlines():
-        email = line.strip().lower()
+    # Read and validate the CSV before creating any accounts.
+    records = []
 
-        if not email or email.startswith("#"):
-            continue
+    try:
+        with source.open(
+            "r",
+            encoding="utf-8-sig",
+            newline="",
+        ) as file:
+            reader = csv.DictReader(file)
 
-        if email not in emails:
-            emails.append(email)
+            required_columns = {"email", "username"}
+            available_columns = set(reader.fieldnames or [])
 
-    if not emails:
-        sys.exit("No usernames found in the input file.")
+            if not required_columns.issubset(available_columns):
+                sys.exit(
+                    "Invalid CSV format. Required columns: email, username"
+                )
+
+            seen_usernames = set()
+
+            for line_number, row in enumerate(reader, start=2):
+                email = (row.get("email") or "").strip().lower()
+                username = (row.get("username") or "").strip().lower()
+
+                if not email or not username:
+                    sys.exit(
+                        f"Invalid CSV row {line_number}: "
+                        "email and username are both required."
+                    )
+
+                if username in seen_usernames:
+                    continue
+
+                seen_usernames.add(username)
+
+                records.append({
+                    "email": email,
+                    "username": username,
+                })
+
+    except UnicodeDecodeError:
+        sys.exit("Could not read CSV. Please save it using UTF-8 encoding.")
+
+    except csv.Error as exc:
+        sys.exit(f"CSV reading error: {exc}")
+
+    if not records:
+        sys.exit("No valid accounts found in the CSV file.")
 
     users = auth.load_users()
+
     created = []
     skipped = []
 
-    for username in emails:
+    for record in records:
+        username = record["username"]
+
         if username in users:
             skipped.append(username)
             continue
 
         password = auth.generate_temp_password()
+
         users[username] = auth.new_user(
             password,
             args.role,
             args.location,
         )
-        created.append((username, password))
+
+        created.append({
+            "email": record["email"],
+            "username": username,
+            "password": password,
+        })
 
     if not created:
         sys.exit("No new accounts were created.")
 
-    # Write the temporary passwords with restrictive permissions.
-    fd = os.open(
+    # Write the output CSV with restrictive permissions.
+    # The output includes email for future email automation.
+    descriptor = os.open(
         output,
         os.O_WRONLY | os.O_CREAT | os.O_EXCL,
         0o600,
     )
 
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            for username, password in created:
-                file.write(f"{username}\t{password}\n")
+        with os.fdopen(
+            descriptor,
+            "w",
+            encoding="utf-8",
+            newline="",
+        ) as file:
+            writer = csv.DictWriter(
+                file,
+                fieldnames=["email", "username", "password"],
+            )
+
+            writer.writeheader()
+            writer.writerows(created)
+
     except Exception:
         output.unlink(missing_ok=True)
 
-        for username, _ in created:
+        for record in created:
             _log_cli_event(
                 "USER_ACCOUNT_CREATE",
                 "failure",
                 {
-                    "target_username": username,
+                    "target_username": record["username"],
                     "target_role": args.role,
                     "method": "bulk",
                     "reason": "temporary_password_file_error",
                 },
             )
+
         raise
 
+    # Save the accounts to the configured user database.
     try:
         auth.save_users(users)
+
     except Exception:
         output.unlink(missing_ok=True)
 
-        for username, _ in created:
+        for record in created:
             _log_cli_event(
                 "USER_ACCOUNT_CREATE",
                 "failure",
                 {
-                    "target_username": username,
+                    "target_username": record["username"],
                     "target_role": args.role,
                     "method": "bulk",
                     "reason": "account_save_failed",
                 },
             )
+
         raise
 
-    # v2.2.0 - Record each successfully created account.
-    for username, _ in created:
+    # v2.2.0 - Audit successful account creation.
+    for record in created:
         _log_cli_event(
             "USER_ACCOUNT_CREATE",
             "success",
             {
-                "target_username": username,
+                "target_username": record["username"],
                 "target_role": args.role,
                 "location": args.location,
                 "method": "bulk",
@@ -225,11 +294,11 @@ def cmd_create(args):
     )
 
     if skipped:
-        print("Existing accounts skipped:")
+        print("\nExisting accounts skipped:")
         for username in skipped:
             print(f"  {username}")
 
-    print("Securely distribute the passwords, then delete the output file.")
+    print("\nSecurely distribute the passwords, then delete the output file.")
 
 
 # v2.0.0 - List accounts
@@ -311,9 +380,9 @@ def cmd_reset(args):
                     "reason": "mfa_reset_error",
                 },
             )
+
         raise
 
-    # v2.2.0 - Record password reset without logging the temporary password.
     _log_cli_event(
         "USER_PASSWORD_RESET",
         "success",
@@ -325,7 +394,6 @@ def cmd_reset(args):
     )
 
     if args.clear_mfa:
-        # v2.2.0 - Record MFA reset without logging MFA secrets.
         _log_cli_event(
             "USER_MFA_RESET",
             "success",
@@ -365,7 +433,6 @@ def cmd_delete(args):
     confirm = input(f"Delete {username}? Type YES to confirm: ")
 
     if confirm != "YES":
-        # v2.2.0 - Record cancelled deletion attempts.
         _log_cli_event(
             "USER_ACCOUNT_DELETE",
             "cancelled",
@@ -379,6 +446,7 @@ def cmd_delete(args):
 
     try:
         auth.delete_user(username)
+
     except Exception:
         _log_cli_event(
             "USER_ACCOUNT_DELETE",
@@ -391,7 +459,6 @@ def cmd_delete(args):
         )
         raise
 
-    # v2.2.0 - Record successful account deletion.
     _log_cli_event(
         "USER_ACCOUNT_DELETE",
         "success",
@@ -410,9 +477,15 @@ def main():
         description="Manage Indico Dashboard users."
     )
 
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+    )
 
-    add = sub.add_parser("add", help="Add one user with a chosen password")
+    add = sub.add_parser(
+        "add",
+        help="Add one user with a chosen password",
+    )
     add.add_argument("username")
     add.add_argument("--role", required=True, choices=auth.ROLES)
     add.add_argument("--location")
@@ -420,23 +493,36 @@ def main():
 
     create = sub.add_parser(
         "create",
-        help="Bulk-create users with temporary passwords",
+        help="Bulk-create users from a CSV file",
     )
     create.add_argument("emails_file")
     create.add_argument("--role", required=True, choices=auth.ROLES)
     create.add_argument("--location")
-    create.add_argument("-o", "--output", default="temp_passwords.txt")
+    create.add_argument(
+        "-o",
+        "--output",
+        default="temp_passwords.csv",
+    )
     create.set_defaults(func=cmd_create)
 
-    listing = sub.add_parser("list", help="List users")
+    listing = sub.add_parser(
+        "list",
+        help="List users",
+    )
     listing.set_defaults(func=cmd_list)
 
-    reset = sub.add_parser("reset", help="Reset a user's password")
+    reset = sub.add_parser(
+        "reset",
+        help="Reset a user's password",
+    )
     reset.add_argument("username")
     reset.add_argument("--clear-mfa", action="store_true")
     reset.set_defaults(func=cmd_reset)
 
-    delete = sub.add_parser("delete", help="Delete a user")
+    delete = sub.add_parser(
+        "delete",
+        help="Delete a user",
+    )
     delete.add_argument("username")
     delete.set_defaults(func=cmd_delete)
 

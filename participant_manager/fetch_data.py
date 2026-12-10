@@ -1,7 +1,7 @@
 
 """Fetch Indico registrations and persist them in PostgreSQL."""
 
-
+import os
 import time
 from datetime import datetime, timezone
 
@@ -349,8 +349,8 @@ def fetch_rows(
     Failed detail requests preserve the existing participant record.
     """
 
-    token = os.environ.get("INDICO_API_TOKEN")
-
+    token = get_setting("INDICO_API_TOKEN")
+    
     if not token:
         raise RuntimeError("INDICO_API_TOKEN is not configured.")
 
