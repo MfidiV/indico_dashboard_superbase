@@ -1,6 +1,6 @@
 
 """Bulk approve/reject Indico registrations and record an audit trail."""
-
+import os
 import time
 from datetime import datetime, timezone
 
