@@ -1,7 +1,7 @@
 
 """Fetch Indico registrations and persist them in PostgreSQL."""
 
-import os
+
 import time
 from datetime import datetime, timezone
 
@@ -10,11 +10,12 @@ from dotenv import load_dotenv
 
 from participant_manager.paths import PROJECT_DIR
 from database import repository as db
+from utils.config import get_setting
 
 
 load_dotenv(PROJECT_DIR / ".env")
 
-BASE_URL = os.environ.get(
+BASE_URL = get_setting(
     "INDICO_BASE_URL",
     "https://indico.global",
 ).rstrip("/")
