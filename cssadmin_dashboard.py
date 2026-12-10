@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 import re
+import requests #test
 
 from pathlib import Path
 
@@ -30,6 +31,11 @@ st.set_page_config(
     layout="wide" if _authenticated else "centered",
 )
 
+try:
+    response = requests.get("https://api.ipify.org", timeout=10)
+    st.write("Streamlit outbound IP:", response.text)
+except requests.RequestException as e:
+    st.error(f"Could not determine outbound IP: {e}")
 
 # ---------------- data loading ----------------
 
