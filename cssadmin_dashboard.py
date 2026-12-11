@@ -31,13 +31,6 @@ st.set_page_config(
     layout="wide" if _authenticated else "centered",
 )
 
-try:
-    response = requests.get("https://api.ipify.org", timeout=10)
-    st.write("Streamlit outbound IP:", response.text)
-except requests.RequestException as e:
-    st.error(f"Could not determine outbound IP: {e}")
-
-# ---------------- data loading ----------------
 
 @st.cache_data(show_spinner=False, ttl=300)
 def load_df(event_id: int, form_id: int) -> pd.DataFrame | None:
@@ -436,6 +429,13 @@ with st.sidebar:
     st.caption(
         f"Indico Dashboard · v{APP_VERSION}"
     )
+
+    if is_admin:
+        try:
+            response = requests.get("https://api.ipify.org", timeout=10)
+            st.write("Streamlit outbound IP:", response.text)
+        except requests.RequestException as e:
+            st.error(f"Could not determine outbound IP: {e}")
 
 
 # ---------------- Champion Accounts page ----------------
